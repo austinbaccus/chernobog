@@ -4,6 +4,9 @@ A grand-strategy / real-time-strategy hybrid built in Godot 4.7. See
 [design.md](design.md) for the design. The Godot project lives in
 [`chernobog/`](chernobog/).
 
+![Campaign map](docs/screenshots/campaign.png)
+![Battle](docs/screenshots/battle.png)
+
 ## v0.1 — what's in
 
 **Campaign (turn-based, hex map)**
