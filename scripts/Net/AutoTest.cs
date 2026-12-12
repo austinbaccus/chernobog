@@ -132,7 +132,7 @@ public partial class AutoTest : Node
 					if (!OnDeck(mine))
 						Finish(false, $"host fell off the moving deck (at {mine.Position})");
 					else
-						Finish(true, $"client flew the ship {hostWorld.Ship.Position.Length():0} m with the host aboard; hostY {_minY:0.000}..{_maxY:0.000}; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
+						Finish(true, $"client flew the ship {hostWorld.Ship.Position.Length():0} m with the host aboard; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
 				}
 				break;
 
@@ -201,8 +201,11 @@ public partial class AutoTest : Node
 		world.BotMove = Vector2.Zero;
 		if (!_maneuver)
 		{
-			world.BotThrust = new Vector3(0, 0, -1);
-			world.BotTurn = new Vector3(0, 0.002f, 0);
+			// Zigzag: swing the nose one way, then the other, strafing against
+			// the turn, so the ship's course keeps changing.
+			bool left = ((int)(_elapsed / 1.2)) % 2 == 0;
+			world.BotThrust = new Vector3(left ? 0.6f : -0.6f, 0, -1);
+			world.BotTurn = new Vector3(0, left ? 0.02f : -0.02f, 0);
 			return world.Ship.Position.Length() > FlightDistance;
 		}
 		// Keep changing direction: forward, back, sideways, up, with turns that flip.
@@ -219,7 +222,7 @@ public partial class AutoTest : Node
 			_ => new Vector3(0, -1, -1),
 		};
 		float sign = ((int)(t / 1.1) % 2 == 0) ? 1f : -1f;
-		world.BotTurn = new Vector3(0.004f * -sign, 0.008f * sign, 0) ;
+		world.BotTurn = new Vector3(0.004f * -sign, 0.008f * sign, 0);
 		return t > ManeuverSeconds;
 	}
 
@@ -237,11 +240,14 @@ public partial class AutoTest : Node
 	private void Measure(World world, PlayerCharacter me, double delta)
 	{
 		var pos = world.Ship.GlobalPosition;
-		float speed = world.Ship.Velocity.Length();
+		var vel = world.Ship.Velocity;
+		float speed = vel.Length();
 		if (_hasLastShip && speed > 10f && delta > 0)
 		{
-			double step = pos.DistanceTo(_lastShipPos) / delta;
-			double dev = (step - speed) / speed;
+			// Compare the whole step (direction too) with the ship's velocity,
+			// so being pulled sideways or back counts, not only speed changes.
+			var step = (pos - _lastShipPos) / (float)delta;
+			double dev = (step - vel).Length() / speed;
 			_devSq += dev * dev;
 			_devMax = System.Math.Max(_devMax, System.Math.Abs(dev));
 			_devFrames++;
@@ -251,17 +257,17 @@ public partial class AutoTest : Node
 		// above 100 m/s² are jolts (rubberbanding).
 		if (_hasLastShip && delta > 0)
 		{
-			var vel = (pos - _lastShipPos) / (float)delta;
+			var frameVel = (pos - _lastShipPos) / (float)delta;
 			if (_hasLastVel)
 			{
-				double acc = (vel - _lastShipVel).Length() / delta;
+				double acc = (frameVel - _lastShipVel).Length() / delta;
 				_accSq += acc * acc;
 				_accMax = System.Math.Max(_accMax, acc);
 				_accFrames++;
 				if (acc > 100)
 					_jolts++;
 			}
-			_lastShipVel = vel;
+			_lastShipVel = frameVel;
 			_hasLastVel = true;
 		}
 		_lastShipPos = pos;
@@ -272,7 +278,7 @@ public partial class AutoTest : Node
 	{
 		double rms = _devFrames == 0 ? 0 : System.Math.Sqrt(_devSq / _devFrames);
 		double accRms = _accFrames == 0 ? 0 : System.Math.Sqrt(_accSq / _accFrames);
-		return $"on-screen accel rms={accRms:0} m/s² max={_accMax:0}, jolts={_jolts}/{_accFrames} frames; ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}; asteroid bumps={world.Ship.Bumps}";
+		return $"on-screen accel rms={accRms:0} m/s² max={_accMax:0}, jolts={_jolts}/{_accFrames} frames; ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}; asteroid bumps={world.Ship.Bumps}; extrapolated frames={world.ExtrapolatedFrames}; replay delay={world.InterpDelay:0.0} ticks";
 	}
 
 	private void Finish(bool pass, string detail)
