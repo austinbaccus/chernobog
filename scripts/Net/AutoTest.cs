@@ -22,7 +22,7 @@ public partial class AutoTest : Node
 {
 	public string Role = "";
 
-	private const double TimeoutSeconds = 40.0;
+	private const double TimeoutSeconds = 60.0;
 
 	private int _expect = 2;
 	private string _address = "127.0.0.1";
@@ -33,6 +33,12 @@ public partial class AutoTest : Node
 	private string _shotPath = "";
 	private double _shotAt = 3.0;
 	private bool _stay;
+	private bool _hostFlies;
+	private const float FlightDistance = 200f;
+	private Vector3 _lastShipPos;
+	private bool _hasLastShip;
+	private double _devSq, _devMax;
+	private int _devFrames;
 
 	public override void _Ready()
 	{
@@ -44,11 +50,15 @@ public partial class AutoTest : Node
 				_address = arg.Split('=', 2)[1];
 			else if (arg == "--stay")
 				_stay = true;
+			else if (arg == "--host-flies")
+				_hostFlies = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
 				_shotAt = double.Parse(arg.Split('=', 2)[1], System.Globalization.CultureInfo.InvariantCulture);
 		}
+		ProcessPriority = 1000; // measure after the world has placed everything for this frame
+		Engine.MaxFps = 144; // frame pacing like a real monitor, for the smoothness numbers
 		CallDeferred(MethodName.Begin);
 	}
 
@@ -92,18 +102,19 @@ public partial class AutoTest : Node
 					_started = true;
 					net.StartGame();
 				}
-				if (scene is World hostWorld && hostWorld.Field.Built)
+				if (scene is World hostWorld && hostWorld.Field.Built && hostWorld.CharacterOf(1) is { } mine)
 				{
-					var mine = hostWorld.CharacterOf(1);
-					if (mine == null || hostWorld.PilotId == 0 || hostWorld.PilotId == 1)
+					if (_hostFlies)
+					{
+						if (Fly(hostWorld, mine))
+							Finish(true, $"flew the ship {hostWorld.Ship.Position.Length():0} m; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
 						break;
-					if (hostWorld.Ship.Position.Length() < 15f)
+					}
+					if (hostWorld.PilotId == 0 || hostWorld.PilotId == 1 || hostWorld.Ship.Position.Length() < FlightDistance)
 						break;
 					// The ship flew off with us aboard: we should still be standing on the deck.
-					var p = mine.Position;
-					bool onDeck = Mathf.Abs(p.Y - Ship.DeckTop) < 0.3f && Mathf.Abs(p.X) < 4f && Mathf.Abs(p.Z) < 8f;
-					if (!onDeck)
-						Finish(false, $"host fell off the moving deck (at {p})");
+					if (!OnDeck(mine))
+						Finish(false, $"host fell off the moving deck (at {mine.Position})");
 					else
 						Finish(true, $"client flew the ship {hostWorld.Ship.Position.Length():0} m with the host aboard; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
 				}
@@ -121,32 +132,25 @@ public partial class AutoTest : Node
 						Finish(false, $"spawn data missing (host='{host?.PlayerName}')");
 						break;
 					}
-					world.BotControl = true;
-					if (world.PilotId != 0 && world.PilotId != me.PeerId)
+					Measure(world, me, delta);
+					if (_hostFlies || (world.PilotId != 0 && world.PilotId != me.PeerId))
 					{
-						// Someone else got to the helm first: ride along and stay on the deck.
-						world.BotMove = Vector2.Zero;
-						var p = me.Position;
-						if (world.Ship.Position.Length() > 15f && Mathf.Abs(p.Y - Ship.DeckTop) < 0.3f)
-							Finish(true, $"rode the ship {world.Ship.Position.Length():0} m on the deck; field={world.Field.Checksum:F3}");
-						break;
-					}
-					if (world.PilotId != me.PeerId)
-					{
-						// Walk forward to the helm, then ask for it.
-						var d = me.Position - Ship.HelmSeat;
-						bool near = new Vector2(d.X, d.Z).Length() < 1.2f;
-						world.BotMove = near ? Vector2.Zero : new Vector2(0, -1);
-						if (near && !_moveSent)
+						// Someone else flies: ride along, walking about the deck, and stay on it.
+						world.BotControl = true;
+						float t = (float)_elapsed * 0.8f;
+						var goal = new Vector2(2.5f * Mathf.Cos(t), 2f + 2.5f * Mathf.Sin(t)); // a loop around the middle of the deck
+						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
+						if (world.Ship.Position.Length() > FlightDistance)
 						{
-							_moveSent = true;
-							world.RequestHelmToggle();
+							if (OnDeck(me))
+								Finish(true, $"rode the ship {world.Ship.Position.Length():0} m on the deck; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+							else
+								Finish(false, $"fell off the moving deck (at {me.Position})");
 						}
 						break;
 					}
-					world.BotThrust = new Vector3(0, 0, -1);
-					if (world.Ship.Position.Length() > 15f)
-						Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; field={world.Field.Checksum:F3}");
+					if (Fly(world, me))
+						Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
 				}
 				break;
 
@@ -157,6 +161,62 @@ public partial class AutoTest : Node
 					Finish(false, "a mismatched version was let in");
 				break;
 		}
+	}
+
+	/// <summary>Walks to the helm, takes it and flies a gentle curve. True once far enough.</summary>
+	private bool Fly(World world, PlayerCharacter me)
+	{
+		world.BotControl = true;
+		if (world.PilotId != me.PeerId)
+		{
+			var d = Ship.HelmSeat - me.Position;
+			var flat = new Vector2(d.X, d.Z);
+			bool near = flat.Length() < 1.2f;
+			world.BotMove = near ? Vector2.Zero : flat.Normalized(); // we face forward, so this is a walk toward the helm
+			if (near && !_moveSent)
+			{
+				_moveSent = true;
+				world.RequestHelmToggle();
+			}
+			return false;
+		}
+		world.BotMove = Vector2.Zero;
+		world.BotThrust = new Vector3(0, 0, -1);
+		world.BotTurn = new Vector3(0, 0.002f, 0);
+		return world.Ship.Position.Length() > FlightDistance;
+	}
+
+	private static bool OnDeck(PlayerCharacter c)
+	{
+		var p = c.Position;
+		return Mathf.Abs(p.Y - Ship.DeckTop) < 0.3f && Mathf.Abs(p.X) < 4f && Mathf.Abs(p.Z) < 8f;
+	}
+
+	/// <summary>
+	/// Client: how evenly the ship moves on screen. Each frame's step should
+	/// match the ship's speed; rubberbanding shows up as frames that jump
+	/// ahead or stall.
+	/// </summary>
+	private void Measure(World world, PlayerCharacter me, double delta)
+	{
+		var pos = world.Ship.GlobalPosition;
+		float speed = world.Ship.Velocity.Length();
+		if (_hasLastShip && speed > 10f && delta > 0)
+		{
+			double step = pos.DistanceTo(_lastShipPos) / delta;
+			double dev = (step - speed) / speed;
+			_devSq += dev * dev;
+			_devMax = System.Math.Max(_devMax, System.Math.Abs(dev));
+			_devFrames++;
+		}
+		_lastShipPos = pos;
+		_hasLastShip = true;
+	}
+
+	private string Smoothness(World world, PlayerCharacter me)
+	{
+		double rms = _devFrames == 0 ? 0 : System.Math.Sqrt(_devSq / _devFrames);
+		return $"ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}";
 	}
 
 	private void Finish(bool pass, string detail)

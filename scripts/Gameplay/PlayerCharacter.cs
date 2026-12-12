@@ -32,10 +32,15 @@ public partial class PlayerCharacter : CharacterBody3D
 	public Vector3 LocalVelocity { get; private set; }
 	/// <summary>Host: the last input from this player that has been applied.</summary>
 	public int LastAppliedSeq { get; set; }
+	/// <summary>Host: the newest input received (inputs arrive more than once, for safety).</summary>
+	public int LastQueuedSeq { get; set; }
 	/// <summary>Host: inputs that arrived and wait for the next tick.</summary>
 	public Queue<PlayerInput> Pending { get; } = new();
 
 	public Camera3D Camera { get; private set; }
+	/// <summary>Owner on a client: how often, and how far in total, the host's answer moved us.</summary>
+	public int Corrections { get; private set; }
+	public float CorrectionDistance { get; private set; }
 
 	private Node3D _visual;
 	private Node3D _head;
@@ -44,11 +49,8 @@ public partial class PlayerCharacter : CharacterBody3D
 	// Owner on a client: where prediction put us after each input not yet confirmed.
 	private readonly List<(int Seq, Vector3 Pos)> _history = new();
 	private Vector3 _visualOffset;
-
-	// Everyone else on a client: where the host last said this player is.
-	private Vector3 _targetPos;
-	private float _targetYaw, _targetPitch;
-	private bool _hasTarget;
+	// Owner: where the previous physics tick left us, to draw smoothly between ticks.
+	private Vector3 _prevStepPos;
 
 	public override void _Ready()
 	{
@@ -63,7 +65,7 @@ public partial class PlayerCharacter : CharacterBody3D
 		PlatformWallLayers = 0;
 		PlatformOnLeave = PlatformOnLeaveEnum.DoNothing;
 		Position = SpawnPoint;
-		_targetPos = SpawnPoint;
+		_prevStepPos = SpawnPoint;
 
 		AddChild(new CollisionShape3D
 		{
@@ -117,6 +119,7 @@ public partial class PlayerCharacter : CharacterBody3D
 	/// </summary>
 	public void Step(PlayerInput input, Ship ship, float dt)
 	{
+		_prevStepPos = Position;
 		SetLook(input.Yaw, input.Pitch);
 		var shipBasis = ship.GlobalBasis.Orthonormalized();
 		UpDirection = shipBasis.Y;
@@ -147,6 +150,7 @@ public partial class PlayerCharacter : CharacterBody3D
 	public void Respawn(Vector3 at)
 	{
 		Position = at;
+		_prevStepPos = at;
 		LocalVelocity = Vector3.Zero;
 		Velocity = Vector3.Zero;
 	}
@@ -175,21 +179,31 @@ public partial class PlayerCharacter : CharacterBody3D
 	/// </summary>
 	public void Reconcile(int ackSeq, Vector3 serverPos, Vector3 serverVel)
 	{
+		// Inputs we no longer have (the host is still answering older ones,
+		// or we have just left the helm) can't be compared; only a big gap
+		// means we're somewhere else entirely.
 		int i = _history.FindIndex(h => h.Seq == ackSeq);
 		if (i < 0)
 		{
-			if (Position.DistanceTo(serverPos) > 1f)
+			bool older = _history.Count > 0 && ackSeq < _history[0].Seq;
+			if (!older && Position.DistanceTo(serverPos) > 1f)
 			{
+				Corrections++;
+				CorrectionDistance += Position.DistanceTo(serverPos);
 				Respawn(serverPos);
 				_history.Clear();
 			}
 			return;
 		}
-		var error = serverPos - _history[i].Pos;
-		_history.RemoveRange(0, i + 1);
+		// Keep the acknowledged entry: the next snapshot may acknowledge the same input again.
+		_history.RemoveRange(0, i);
+		var error = serverPos - _history[0].Pos;
 		if (error.LengthSquared() < 0.0001f)
 			return;
+		Corrections++;
+		CorrectionDistance += error.Length();
 		Position += error;
+		_prevStepPos += error;
 		for (int k = 0; k < _history.Count; k++)
 			_history[k] = (_history[k].Seq, _history[k].Pos + error);
 		if (error.Length() > 0.25f)
@@ -201,32 +215,24 @@ public partial class PlayerCharacter : CharacterBody3D
 
 	// --- Everyone else on a client ----------------------------------------------------
 
-	public void SetTarget(Vector3 pos, float yaw, float pitch)
+	/// <summary>Places someone else's body where the host's snapshots say it was.</summary>
+	public void ShowAt(Vector3 pos, float yaw, float pitch)
 	{
-		if (!_hasTarget || pos.DistanceTo(Position) > 5f)
-		{
-			Position = pos;
-			SetLook(yaw, pitch);
-		}
-		_targetPos = pos;
-		_targetYaw = yaw;
-		_targetPitch = pitch;
-		_hasTarget = true;
+		Position = pos;
+		SetLook(yaw, pitch);
 	}
 
 	public override void _Process(double delta)
 	{
+		if (!_isOwn)
+			return;
 		float fade = 1f - Mathf.Exp(-15f * (float)delta);
-		if (_isOwn)
-		{
-			_visualOffset = _visualOffset.Lerp(Vector3.Zero, fade);
-			// The offset is in ship space; the visual node is turned by our yaw.
-			_visual.Position = Basis.Inverse() * _visualOffset;
-		}
-		else if (_hasTarget && !Multiplayer.IsServer())
-		{
-			Position = Position.Lerp(_targetPos, fade);
-			SetLook(Mathf.LerpAngle(Yaw, _targetYaw, fade), Mathf.Lerp(Pitch, _targetPitch, fade));
-		}
+		_visualOffset = _visualOffset.Lerp(Vector3.Zero, fade);
+		// Physics moves us 60 times a second; draw part way from the last
+		// tick's place so walking looks smooth on faster screens.
+		float f = (float)Engine.GetPhysicsInterpolationFraction();
+		var between = (_prevStepPos - Position) * (1f - f);
+		// Both offsets are in ship space; the visual node is turned by our yaw.
+		_visual.Position = Basis.Inverse() * (_visualOffset + between);
 	}
 }

@@ -40,6 +40,37 @@ public partial class World : Node3D
 	private double _pilotQuiet;
 	private PlayerInput _pilotInput;
 
+	// Host: the tick counter stamped on snapshots, and the pilot's inputs
+	// waiting to be flown, one per tick, with a little buffer so uneven
+	// packet arrival doesn't make the ship's motion uneven.
+	private int _tick;
+	private readonly Queue<PlayerInput> _pilotQueue = new();
+	private bool _pilotPrimed;
+	private int _pilotAck;
+
+	// Client: recent snapshots, replayed InterpTicks behind the newest so
+	// there is always one before and one after the moment being drawn.
+	public const int InterpTicks = 6;
+	/// <summary>Pilot inputs the host holds in hand before flying them, to ride out uneven arrival.</summary>
+	public const int PilotBuffer = 3;
+	private struct Snap
+	{
+		public int Tick;
+		public Vector3 ShipPos, ShipVel, ShipTurn;
+		public Quaternion ShipRot;
+		public double FieldTime;
+		public Dictionary<long, (Vector3 Pos, float Yaw, float Pitch)> Bodies;
+	}
+	private readonly List<Snap> _snaps = new();
+	private double _clock;
+	private double _tickOffset;
+	private bool _clockSynced;
+	// Client at the helm: the ship it predicted after each of its inputs.
+	private readonly List<(int Seq, Vector3 Pos, Quaternion Rot, Vector3 Vel)> _shipHistory = new();
+	private readonly List<PlayerInput> _recentInputs = new();
+	/// <summary>Client at the helm: how often the host's answer moved our ship.</summary>
+	public int ShipCorrections { get; private set; }
+
 	private Label _status, _prompt, _controls;
 	private Control _pauseMenu;
 
@@ -54,6 +85,7 @@ public partial class World : Node3D
 	public bool BotControl { get; set; }
 	public Vector2 BotMove { get; set; }
 	public Vector3 BotThrust { get; set; }
+	public Vector3 BotTurn { get; set; }
 
 	public override void _Ready()
 	{
@@ -183,6 +215,13 @@ void sky() {
 
 	public override void _Process(double delta)
 	{
+		if (!Multiplayer.IsServer())
+		{
+			_clock += delta;
+			ShowSnapshots();
+		}
+		_ship.ShowBetweenTicks((float)Engine.GetPhysicsInterpolationFraction(), (float)delta);
+
 		var net = Network.Instance;
 		string ping = "";
 		if (!Multiplayer.IsServer() && Multiplayer.MultiplayerPeer is ENetMultiplayerPeer enet)
@@ -253,6 +292,8 @@ void sky() {
 		{
 			move = BotMove;
 			thrust = BotThrust;
+			if (piloting)
+				turn = BotTurn;
 		}
 		else if (keys && piloting)
 		{
@@ -289,6 +330,13 @@ void sky() {
 				{
 					HoldAtHelm(me);
 					me.ClearPrediction();
+					// Fly our own copy of the ship now; the host's answer corrects it later.
+					_ship.BeginTick();
+					_ship.Fly(input, true, dt);
+					_ship.EndTick();
+					_shipHistory.Add((input.Seq, _ship.Position, _ship.Basis.GetRotationQuaternion(), _ship.Velocity));
+					if (_shipHistory.Count > 240)
+						_shipHistory.RemoveAt(0);
 				}
 				else
 				{
@@ -296,15 +344,30 @@ void sky() {
 					me.RecordPrediction(input.Seq);
 				}
 			}
-			RpcId(1, MethodName.SubmitInput, input.Seq, input.Move, input.Flags, input.Yaw, input.Pitch, input.Thrust, input.Turn);
+			// Send the last few inputs every time, so one lost packet loses nothing.
+			_recentInputs.Add(input);
+			if (_recentInputs.Count > 5)
+				_recentInputs.RemoveAt(0);
+			var packed = new Godot.Collections.Array();
+			foreach (var r in _recentInputs)
+			{
+				packed.Add(r.Seq);
+				packed.Add(r.Move);
+				packed.Add(r.Flags);
+				packed.Add(r.Yaw);
+				packed.Add(r.Pitch);
+				packed.Add(r.Thrust);
+				packed.Add(r.Turn);
+			}
+			RpcId(1, MethodName.SubmitInputs, packed);
 			return;
 		}
 
 		// Host: apply everyone's input, fly the ship, tell everyone.
+		_tick++;
+		_ship.BeginTick();
 		if (me != null)
 			me.Pending.Enqueue(input);
-		var pilotTurn = Vector3.Zero;
-		bool pilotHeard = false;
 		foreach (var c in _characters.Values)
 		{
 			while (c.Pending.Count > 0)
@@ -316,9 +379,7 @@ void sky() {
 				if (c.PeerId == _pilotId)
 				{
 					HoldAtHelm(c);
-					pilotTurn += inp.Turn;
-					_pilotInput = inp;
-					pilotHeard = true;
+					_pilotQueue.Enqueue(inp);
 				}
 				else
 				{
@@ -326,13 +387,57 @@ void sky() {
 				}
 			}
 		}
-		_pilotQuiet = pilotHeard ? 0 : _pilotQuiet + delta;
-		var flight = _pilotInput;
-		flight.Turn = pilotTurn;
-		if (_pilotQuiet > 0.3)
-			flight.Thrust = Vector3.Zero; // lost touch with the pilot: stop pushing
-		_ship.Fly(flight, _pilotId != 0, dt);
+		FlyShip(dt);
+		_ship.EndTick();
 		BroadcastSnapshot();
+	}
+
+	/// <summary>Host: one tick of flight from the pilot's queued inputs.</summary>
+	private void FlyShip(float dt)
+	{
+		if (_pilotId == 0)
+		{
+			_pilotQueue.Clear();
+			_pilotPrimed = false;
+			_ship.Fly(default, false, dt);
+			return;
+		}
+		if (_pilotId == MyId)
+		{
+			// The host's own input is already here, one per tick.
+			while (_pilotQueue.Count > 0)
+				FlyInput(_pilotQueue.Dequeue(), dt);
+			return;
+		}
+		// A remote pilot's inputs arrive unevenly. Wait until a few are queued,
+		// then fly one per tick (two if we fall behind), so the ship moves
+		// evenly for everyone watching.
+		if (!_pilotPrimed && _pilotQueue.Count >= PilotBuffer)
+			_pilotPrimed = true;
+		if (!_pilotPrimed || _pilotQueue.Count == 0)
+		{
+			// Nothing to fly this tick: coast on the last thrust. The pilot's
+			// own copy will be corrected by a hair.
+			_pilotPrimed = false;
+			_pilotQuiet += dt;
+			var coast = _pilotInput;
+			coast.Turn = Vector3.Zero;
+			if (_pilotQuiet > 0.3)
+				coast.Thrust = Vector3.Zero; // lost touch with the pilot: stop pushing
+			_ship.Fly(coast, true, dt);
+			return;
+		}
+		int steps = _pilotQueue.Count > PilotBuffer * 2 ? 2 : 1;
+		for (int k = 0; k < steps && _pilotQueue.Count > 0; k++)
+			FlyInput(_pilotQueue.Dequeue(), dt);
+	}
+
+	private void FlyInput(PlayerInput input, float dt)
+	{
+		_ship.Fly(input, true, dt);
+		_pilotInput = input;
+		_pilotAck = input.Seq;
+		_pilotQuiet = 0;
 	}
 
 	private void HoldAtHelm(PlayerCharacter c)
@@ -404,14 +509,22 @@ void sky() {
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-	private void SubmitInput(int seq, Vector2 move, int flags, float yaw, float pitch, Vector3 thrust, Vector3 turn)
+	private void SubmitInputs(Godot.Collections.Array packed)
 	{
 		if (!Multiplayer.IsServer())
 			return;
 		var c = CharacterOf(Multiplayer.GetRemoteSenderId());
 		if (c == null)
 			return;
-		c.Pending.Enqueue(PlayerInput.From(seq, move, flags, yaw, pitch, thrust, turn));
+		for (int i = 0; i + 6 < packed.Count; i += 7)
+		{
+			int seq = packed[i].AsInt32();
+			if (seq <= c.LastQueuedSeq)
+				continue; // already have it from an earlier packet
+			c.LastQueuedSeq = seq;
+			c.Pending.Enqueue(PlayerInput.From(seq, packed[i + 1].AsVector2(), packed[i + 2].AsInt32(),
+				packed[i + 3].AsSingle(), packed[i + 4].AsSingle(), packed[i + 5].AsVector3(), packed[i + 6].AsVector3()));
+		}
 		while (c.Pending.Count > 10)
 			c.Pending.Dequeue(); // a burst after a stall: skip ahead rather than fall behind
 	}
@@ -436,6 +549,8 @@ void sky() {
 		{
 			_pilotId = sender;
 			_pilotInput = default;
+			_pilotQueue.Clear();
+			_pilotPrimed = false;
 			HoldAtHelm(c);
 		}
 	}
@@ -458,7 +573,7 @@ void sky() {
 		}
 		var rot = _ship.Basis.GetRotationQuaternion();
 		foreach (long peer in _readyPeers)
-			RpcId(peer, MethodName.Snapshot, _ship.Position, rot, _ship.Velocity, _ship.TurnRate, _pilotId, _field.Time, bodies);
+			RpcId(peer, MethodName.Snapshot, _tick, _ship.Position, rot, _ship.Velocity, _ship.TurnRate, _pilotId, _pilotAck, _field.Time, bodies);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -469,26 +584,136 @@ void sky() {
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-	private void Snapshot(Vector3 shipPos, Quaternion shipRot, Vector3 shipVel, Vector3 shipTurn, long pilot, double fieldTime, Godot.Collections.Array bodies)
+	private void Snapshot(int tick, Vector3 shipPos, Quaternion shipRot, Vector3 shipVel, Vector3 shipTurn,
+		long pilot, int pilotAck, double fieldTime, Godot.Collections.Array bodies)
 	{
-		_ship.ApplySnapshot(shipPos, shipRot, shipVel, shipTurn);
-		if (_pilotId == MyId && pilot != MyId)
+		bool wasPilot = _pilotId == MyId;
+		if (wasPilot && pilot != MyId)
 		{
 			_lookYaw = 0f;
 			_lookPitch = 0f;
 		}
 		_pilotId = pilot;
-		_field.Time = fieldTime;
+
+		var snap = new Snap
+		{
+			Tick = tick,
+			ShipPos = shipPos,
+			ShipRot = shipRot,
+			ShipVel = shipVel,
+			ShipTurn = shipTurn,
+			FieldTime = fieldTime,
+			Bodies = new(),
+		};
 		for (int i = 0; i + 5 < bodies.Count; i += 6)
 		{
-			var c = CharacterOf(bodies[i].AsInt64());
+			long id = bodies[i].AsInt64();
+			var pos = bodies[i + 1].AsVector3();
+			if (id != MyId)
+				snap.Bodies[id] = (pos, bodies[i + 2].AsSingle(), bodies[i + 3].AsSingle());
+			else if (pilot != MyId)
+				CharacterOf(id)?.Reconcile(bodies[i + 4].AsInt32(), pos, bodies[i + 5].AsVector3());
+		}
+		if (_snaps.Count == 0 || tick > _snaps[^1].Tick)
+			_snaps.Add(snap);
+
+		// Track how the host's tick count lines up with our clock, smoothed so
+		// uneven arrival doesn't make playback speed up and slow down.
+		double sample = tick - _clock * Engine.PhysicsTicksPerSecond;
+		if (!_clockSynced || System.Math.Abs(sample - _tickOffset) > 30)
+		{
+			_tickOffset = sample;
+			_clockSynced = true;
+		}
+		else
+		{
+			_tickOffset += (sample - _tickOffset) * 0.005;
+		}
+
+		if (pilot == MyId)
+		{
+			if (!wasPilot || !_ship.Simulating)
+			{
+				// Just took the helm: start flying from where the host has the ship.
+				_ship.SetSimState(shipPos, new Basis(shipRot), shipVel);
+				_shipHistory.Clear();
+			}
+			else
+			{
+				ReconcileShip(pilotAck, shipPos, shipRot, shipVel);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Client at the helm: the host says where the ship was after our input
+	/// ack. If our copy disagrees, shift it (and the inputs still in flight)
+	/// by the difference.
+	/// </summary>
+	private void ReconcileShip(int ack, Vector3 pos, Quaternion rot, Vector3 vel)
+	{
+		int i = _shipHistory.FindIndex(h => h.Seq == ack);
+		if (i < 0)
+			return;
+		// Keep the acknowledged entry: the next snapshot may acknowledge the same input again.
+		_shipHistory.RemoveRange(0, i);
+		var h = _shipHistory[0];
+		var dPos = pos - h.Pos;
+		var dVel = vel - h.Vel;
+		var dRot = (rot * h.Rot.Inverse()).Normalized();
+		if (dPos.LengthSquared() < 1e-4f && dVel.LengthSquared() < 1e-4f && dRot.GetAngle() < 1e-3f)
+			return;
+		ShipCorrections++;
+		for (int k = 0; k < _shipHistory.Count; k++)
+		{
+			var e = _shipHistory[k];
+			_shipHistory[k] = (e.Seq, e.Pos + dPos, (dRot * e.Rot).Normalized(), e.Vel + dVel);
+		}
+		_ship.Correct(dPos, dRot, dVel);
+	}
+
+	/// <summary>Client: draws the ship, the field and other players as they were InterpTicks ago.</summary>
+	private void ShowSnapshots()
+	{
+		if (_snaps.Count == 0)
+			return;
+		double rt = _clock * Engine.PhysicsTicksPerSecond + _tickOffset - InterpTicks;
+		while (_snaps.Count > 2 && _snaps[1].Tick <= rt)
+			_snaps.RemoveAt(0);
+
+		Snap a = _snaps[0], b = a;
+		float t = 0f, ahead = 0f;
+		if (rt >= _snaps[^1].Tick)
+		{
+			// Ran past the newest snapshot (a late packet): carry on along its course briefly.
+			a = b = _snaps[^1];
+			ahead = (float)System.Math.Min(rt - b.Tick, 15) / Engine.PhysicsTicksPerSecond;
+		}
+		else if (rt > _snaps[0].Tick)
+		{
+			b = _snaps[1];
+			t = (float)((rt - a.Tick) / (b.Tick - a.Tick));
+		}
+
+		if (_pilotId != MyId)
+		{
+			var pos = a.ShipPos.Lerp(b.ShipPos, t) + b.ShipVel * ahead;
+			var basis = new Basis(a.ShipRot.Slerp(b.ShipRot, t).Normalized());
+			if (ahead > 0)
+				basis = Ship.Turned(basis, b.ShipTurn * ahead);
+			_ship.ShowAt(pos, basis.GetRotationQuaternion(), a.ShipVel.Lerp(b.ShipVel, t), b.ShipTurn);
+		}
+		_field.ShowTime(Mathf.Lerp(a.FieldTime, b.FieldTime, t) + ahead);
+
+		foreach (var (id, nb) in b.Bodies)
+		{
+			var c = CharacterOf(id);
 			if (c == null)
 				continue;
-			var pos = bodies[i + 1].AsVector3();
-			if (c.PeerId != MyId)
-				c.SetTarget(pos, bodies[i + 2].AsSingle(), bodies[i + 3].AsSingle());
-			else if (pilot != MyId)
-				c.Reconcile(bodies[i + 4].AsInt32(), pos, bodies[i + 5].AsVector3());
+			if (a.Bodies.TryGetValue(id, out var na))
+				c.ShowAt(na.Pos.Lerp(nb.Pos, t), Mathf.LerpAngle(na.Yaw, nb.Yaw, t), Mathf.Lerp(na.Pitch, nb.Pitch, t));
+			else
+				c.ShowAt(nb.Pos, nb.Yaw, nb.Pitch);
 		}
 	}
 }

@@ -78,10 +78,19 @@ public partial class AsteroidField : Node3D
 
 	public override void _PhysicsProcess(double delta)
 	{
-		if (!Built)
+		// The host's clock is the true one; clients set theirs from snapshots (ShowTime).
+		if (!Built || !Multiplayer.IsServer())
 			return;
 		Time += delta;
 		Spin();
+	}
+
+	/// <summary>Client: shows the field as it was at the host's time t.</summary>
+	public void ShowTime(double t)
+	{
+		Time = t;
+		if (Built)
+			Spin();
 	}
 
 	private void Spin()

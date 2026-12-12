@@ -34,7 +34,7 @@ Everyone spawns in first person as a capsule on the deck of a small ship, in the
 
 Esc opens a menu (Resume, Leave game) and frees the mouse; click to capture it again. Fall off the deck and you're put back on it.
 
-How it's networked: the host runs the real simulation of every body and the ship. Each client sends its controls every physics tick and moves its own body right away (prediction), then corrects to the host's snapshot, which comes back every tick. Bodies live in the ship's space, so the deck carries riders with it. The asteroid field is built on every machine from one seed the host sends.
+How it's networked: the host runs the real simulation of every body and the ship. Each client sends its controls every physics tick (repeating the last few, so a lost packet loses nothing) and moves its own body right away (prediction), then corrects to the host's snapshot, which comes back every tick. A client at the helm flies its own copy of the ship the same way. Everything else a client sees (the ship, when someone else flies, and other players) is replayed from the host's snapshots 100 ms behind, so there is always a snapshot either side of the moment on screen and motion stays smooth when packets arrive unevenly. Bodies live in the ship's space, so the deck carries riders with it. The asteroid field is built on every machine from one seed the host sends.
 
 ## Builds
 
@@ -67,4 +67,8 @@ godot --headless --path . -- --autotest=reject --fake-version=0.0.0 &
 godot --headless --path . -- --autotest=join
 ```
 
-Each prints `AUTOTEST <role> PASS` or `FAIL` and exits 0 or 1. The client walks to the helm, takes it and flies the ship; it passes once the ship has moved 15 m. The host passes when a client is flying, the ship has moved 15 m, and the host's own body is still standing on the deck. Both print the asteroid field's checksum, which must match. With `--expect=3` and a second `join`, whichever client doesn't get the helm passes by riding along. `reject` passes when the host turns it away. Add `--screenshot=/abs/path.png --shot-at=5` (without `--headless`) to save a screenshot, and `--stay` to keep a process running after its check.
+Each prints `AUTOTEST <role> PASS` or `FAIL` and exits 0 or 1. The client walks to the helm, takes it and flies the ship; it passes once the ship has moved 15 m. The host passes when a client is flying, the ship has moved 15 m, and the host's own body is still standing on the deck. Both print the asteroid field's checksum, which must match. With `--expect=3` and a second `join`, whichever client doesn't get the helm passes by riding along.
+
+Add `--host-flies` to both to have the host fly while the client walks around the deck. The joining client also prints how smoothly the ship moved on its screen (`ship speed wobble`, the frame-to-frame variation in its on-screen speed; under 1% looks smooth) and how often the host corrected it.
+
+To test with lag, run `python3 tools/lagproxy.py 40 10 0.01` (40 ms each way, ±10 ms jitter, 1% loss) and have the client use `--address=127.0.0.1:7778`, or join `127.0.0.1:7778` from the menu. `reject` passes when the host turns it away. Add `--screenshot=/abs/path.png --shot-at=5` (without `--headless`) to save a screenshot, and `--stay` to keep a process running after its check.
