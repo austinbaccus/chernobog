@@ -1,13 +1,15 @@
+using System.Collections.Generic;
 using Godot;
 
 namespace Chernobog.Gameplay;
 
 /// <summary>
-/// The ship: a flat deck players walk on, with a helm at the front. Player
-/// characters are children of the ship and live in its local space, so they
-/// ride along wherever it flies, and "down" on the deck is always the ship's
-/// down. The host flies it from the pilot's input; clients only show where
-/// the host says it is.
+/// The ship: a flat deck players walk on, with a helm at the front. Players
+/// are drawn as children of the ship, in its local space, so they ride along
+/// wherever it flies, and "down" on the deck is always the ship's down. (They
+/// walk on a still copy of the deck; see World.DeckSpace.) The host flies it from the pilot's input. A client at the helm
+/// flies its own copy too (prediction) and is corrected by the host; other
+/// clients replay the host's snapshots a moment behind, smoothly.
 /// </summary>
 public partial class Ship : AnimatableBody3D
 {
@@ -28,21 +30,15 @@ public partial class Ship : AnimatableBody3D
 
 	public const uint Layer = 1; // physics layer value of the ship's hull
 
-	/// <summary>Players are added here.</summary>
+	/// <summary>Players' visuals are added here.</summary>
 	public Node3D Players { get; private set; }
 
-	/// <summary>Host: current velocity. Clients: last value from the host.</summary>
+	/// <summary>Current velocity (as simulated, or as last reported by the host).</summary>
 	public Vector3 Velocity { get; private set; }
 	/// <summary>Local pitch, yaw and roll rates in radians per second.</summary>
 	public Vector3 TurnRate { get; private set; }
-
-	// Client-side smoothing between snapshots.
-	private Vector3 _snapPos;
-	private Quaternion _snapRot = Quaternion.Identity;
-	private double _snapAge;
-	private bool _hasSnap;
-	private Vector3 _posError;
-	private Quaternion _rotError = Quaternion.Identity;
+	/// <summary>How many times this copy of the ship has hit an asteroid.</summary>
+	public int Bumps { get; private set; }
 
 	public override void _Ready()
 	{
@@ -82,14 +78,35 @@ public partial class Ship : AnimatableBody3D
 		AddBox(new Vector3(0.9f, 0.9f, 0.15f), new Vector3(0, DeckTop + 0.9f, HelmSeat.Z + 0.5f), trim);
 	}
 
+	private readonly List<(Vector3 Size, Vector3 At)> _solidBoxes = new();
+
 	private void AddBox(Vector3 size, Vector3 at, Material material, bool collide = false)
 	{
 		AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Position = at, MaterialOverride = material });
 		if (collide)
+		{
 			AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Position = at });
+			_solidBoxes.Add((size, at));
+		}
 	}
 
-	/// <summary>Host only: flies one physics tick from the pilot's input.</summary>
+	/// <summary>
+	/// A still copy of the parts you can stand on or bump into, for players
+	/// to walk on in the deck's own physics space.
+	/// </summary>
+	public StaticBody3D MakeDeckCopy()
+	{
+		var body = new StaticBody3D { Name = "Deck", CollisionLayer = Layer, CollisionMask = 0 };
+		foreach (var (size, at) in _solidBoxes)
+			body.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Position = at });
+		return body;
+	}
+
+	/// <summary>
+	/// Flies one tick from one pilot input. The host does this for every
+	/// input the pilot sends; a client at the helm does it too, to predict.
+	/// Call between BeginTick and EndTick.
+	/// </summary>
 	public void Fly(PlayerInput input, bool hasPilot, float dt)
 	{
 		var turn = Vector3.Zero;
@@ -109,55 +126,105 @@ public partial class Ship : AnimatableBody3D
 
 		var v = Velocity + Basis * thrust * dt;
 		v *= Mathf.Exp(-Drag * dt);
-		var motion = v * dt;
-		var hit = MoveAndCollide(motion);
+		var hit = MoveAndCollide(v * dt);
 		if (hit != null)
 		{
 			// Bump off asteroids: lose most of the speed into the rock and slide along it.
 			var n = hit.GetNormal();
+			Bumps++;
 			v = v.Slide(n) * 0.6f;
 			MoveAndCollide(hit.GetRemainder().Slide(n));
 		}
 		Velocity = v;
 	}
 
-	private static Basis Turned(Basis b, Vector3 turn)
+	public static Basis Turned(Basis b, Vector3 turn)
 	{
 		// Turn about the ship's own axes: mouse up = nose up, mouse right = turn right, Q = roll left.
 		return (b * new Basis(Vector3.Right, turn.X) * new Basis(Vector3.Up, turn.Y) * new Basis(Vector3.Back, turn.Z)).Orthonormalized();
 	}
 
-	/// <summary>Client only: the host's latest view of the ship.</summary>
-	public void ApplySnapshot(Vector3 pos, Quaternion rot, Vector3 vel, Vector3 turnRate)
+	// --- Simulated ship (host, or the client at the helm) ---------------------------------
+	//
+	// The simulation moves in physics ticks (60 a second) but screens refresh
+	// faster, so between ticks the ship is drawn part way from the previous
+	// tick's place to the current one. BeginTick puts it back on the true
+	// place before the next tick runs.
+
+	private Transform3D _simPrev = Transform3D.Identity;
+	private Transform3D _simNow = Transform3D.Identity;
+	private bool _simulating;
+
+	public bool Simulating => _simulating;
+	/// <summary>Where the simulation has the ship (not where it is drawn between ticks).</summary>
+	public Transform3D SimTransform => _simulating ? _simNow : Transform;
+
+	public void BeginTick()
 	{
-		if (_hasSnap)
+		if (!_simulating)
 		{
-			// Keep showing where we were and fade the difference out, instead of jumping.
-			_posError = Position - pos;
-			_rotError = (rot.Inverse() * Basis.GetRotationQuaternion()).Normalized();
-			if (_posError.Length() > 20f)
-				_posError = Vector3.Zero;
+			_simulating = true;
+			_simNow = Transform;
 		}
-		_snapPos = pos;
-		_snapRot = rot;
-		_snapAge = 0;
-		Velocity = vel;
-		TurnRate = turnRate;
-		_hasSnap = true;
+		Transform = _simNow;
+		_simPrev = _simNow;
 	}
 
-	public override void _Process(double delta)
+	public void EndTick() => _simNow = Transform;
+
+	// A correction from the host moves the simulated ship at once, but the
+	// drawn ship eases over to it so the view doesn't jump.
+	private Vector3 _easePos;
+	private Quaternion _easeRot = Quaternion.Identity;
+
+	/// <summary>Draws the ship between the last two ticks; fraction is how far into the next tick we are.</summary>
+	public void ShowBetweenTicks(float fraction, float delta)
 	{
-		if (Multiplayer.IsServer() || !_hasSnap)
+		if (!_simulating)
 			return;
-		// Carry on along the last known course until the next snapshot arrives.
-		_snapAge = Mathf.Min(_snapAge + delta, 0.25);
-		float age = (float)_snapAge;
-		float fade = 1f - Mathf.Exp(-12f * (float)delta);
-		_posError = _posError.Lerp(Vector3.Zero, fade);
-		_rotError = _rotError.Slerp(Quaternion.Identity, fade);
-		var predicted = Turned(new Basis(_snapRot), TurnRate * age);
-		Basis = new Basis((predicted.GetRotationQuaternion() * _rotError).Normalized());
-		Position = _snapPos + Velocity * age + _posError;
+		float fade = 1f - Mathf.Exp(-8f * delta);
+		_easePos = _easePos.Lerp(Vector3.Zero, fade);
+		_easeRot = _easeRot.Slerp(Quaternion.Identity, fade);
+		var t = _simPrev.InterpolateWith(_simNow, fraction);
+		Transform = new Transform3D(new Basis(_easeRot) * t.Basis, t.Origin + _easePos);
+	}
+
+	/// <summary>Client at the helm: shifts the simulated ship by the host's correction, easing the view over.</summary>
+	public void Correct(Vector3 dPos, Quaternion dRot, Vector3 dVel)
+	{
+		var rot = new Basis(dRot);
+		_simNow = new Transform3D((rot * _simNow.Basis).Orthonormalized(), _simNow.Origin + dPos);
+		_simPrev = new Transform3D((rot * _simPrev.Basis).Orthonormalized(), _simPrev.Origin + dPos);
+		Transform = _simNow;
+		Velocity += dVel;
+		if (dPos.Length() > 20f)
+		{
+			_easePos = Vector3.Zero;
+			_easeRot = Quaternion.Identity;
+			return;
+		}
+		_easePos -= dPos;
+		_easeRot = (dRot.Inverse() * _easeRot).Normalized();
+	}
+
+	/// <summary>Sets the simulated state outright (taking the helm, or a correction from the host).</summary>
+	public void SetSimState(Vector3 pos, Basis basis, Vector3 velocity)
+	{
+		Transform = new Transform3D(basis.Orthonormalized(), pos);
+		_simNow = Transform;
+		_simPrev = _simNow;
+		_simulating = true;
+		_easePos = Vector3.Zero;
+		_easeRot = Quaternion.Identity;
+		Velocity = velocity;
+	}
+
+	/// <summary>Client watching someone else fly: the snapshot buffer places the ship directly.</summary>
+	public void ShowAt(Vector3 pos, Quaternion rot, Vector3 velocity, Vector3 turnRate)
+	{
+		_simulating = false;
+		Transform = new Transform3D(new Basis(rot), pos);
+		Velocity = velocity;
+		TurnRate = turnRate;
 	}
 }
