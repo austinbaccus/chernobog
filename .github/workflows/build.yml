@@ -1,0 +1,118 @@
+# Exports Windows, Linux and macOS builds whenever main changes, and publishes
+# them as a GitHub Release (tag build-<run number>). Other branches and pull
+# requests never trigger it. "Run workflow" on the Actions tab starts one by hand.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to main replaces a build that is still running.
+concurrency:
+  group: build-main
+  cancel-in-progress: true
+
+permissions:
+  contents: write # create releases
+
+env:
+  # Keep in step with the Godot.NET.Sdk version in Chernobog.csproj.
+  GODOT_VERSION: 4.6.3
+  DOTNET_VERSION: 8.0.x
+  # How many build-* releases to keep; older ones are deleted.
+  KEEP_RELEASES: 10
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache Godot editor and export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates
+          key: godot-mono-${{ env.GODOT_VERSION }}
+
+      - name: Install Godot ${{ env.GODOT_VERSION }} (.NET) and export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          base="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable"
+          mkdir -p ~/godot /tmp/dl
+          curl -fsSL -o /tmp/dl/editor.zip "$base/Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip"
+          curl -fsSL -o /tmp/dl/templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz"
+          unzip -q /tmp/dl/editor.zip -d ~/godot
+          tpl=~/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono
+          mkdir -p "$tpl"
+          unzip -q /tmp/dl/templates.tpz -d /tmp/dl/tpl
+          mv /tmp/dl/tpl/templates/* "$tpl/"
+          # Keep only what the three presets use, so the cache stays small.
+          rm -f "$tpl"/android_* "$tpl"/ios.zip "$tpl"/*arm32* "$tpl"/*arm64* "$tpl"/*x86_32*
+          rm -rf /tmp/dl
+
+      - name: Locate Godot
+        run: |
+          bin=$(find ~/godot -type f -name 'Godot_v*_mono_linux*.x86_64' | head -n1)
+          chmod +x "$bin"
+          echo "GODOT=$bin" >> "$GITHUB_ENV"
+
+      - name: Build C# and import assets
+        run: |
+          dotnet build Chernobog.csproj
+          "$GODOT" --headless --import --path .
+
+      - name: Export
+        run: |
+          mkdir -p build/windows build/linux build/macos
+          "$GODOT" --headless --path . --export-release "Windows Desktop" build/windows/Chernobog.exe
+          "$GODOT" --headless --path . --export-release "Linux" build/linux/Chernobog.x86_64
+          "$GODOT" --headless --path . --export-release "macOS" build/macos/Chernobog.zip
+          test -f build/windows/Chernobog.exe
+          test -f build/linux/Chernobog.x86_64
+          test -f build/macos/Chernobog.zip
+
+      - name: Package
+        run: |
+          version=$(sed -n 's/^config\/version="\(.*\)"/\1/p' project.godot)
+          tag="build-${GITHUB_RUN_NUMBER}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          mkdir -p dist
+          (cd build/windows && zip -qr "$GITHUB_WORKSPACE/dist/Chernobog-${version}-${tag}-windows.zip" .)
+          # tar keeps the executable bit on Linux.
+          tar -czf "dist/Chernobog-${version}-${tag}-linux.tar.gz" -C build/linux .
+          cp build/macos/Chernobog.zip "dist/Chernobog-${version}-${tag}-macos.zip"
+          ls -lh dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          short=$(git rev-parse --short HEAD)
+          notes=$(printf 'Automatic build of main at %s (game version %s).\n\n%s\n\nmacOS build is unsigned: right-click the app and choose Open the first time.' \
+            "$short" "$VERSION" "$(git log -1 --pretty=%s)")
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Chernobog ${VERSION} (${TAG}, ${short})" \
+            --notes "$notes" \
+            --latest
+
+      - name: Delete old builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[env.KEEP_RELEASES | tonumber:] | .[].tagName' |
+          while read -r old; do
+            echo "Deleting $old"
+            gh release delete "$old" --yes --cleanup-tag
+          done

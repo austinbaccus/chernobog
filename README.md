@@ -24,6 +24,14 @@ Type the host's address (optionally `address:port`) and press **Join game**.
 
 The game currently loads a test map: each player gets a cube and right-clicks to move it. The host moves every cube and syncs positions to everyone; clients only send requests. Esc leaves.
 
+## Builds
+
+Every push to `main` exports Windows, Linux and macOS builds (`.github/workflows/build.yml`) and publishes them as a GitHub Release tagged `build-<n>`. Other branches and pull requests don't build. To start one by hand, use **Run workflow** on the Actions tab. The last 10 builds are kept.
+
+To export locally, use Project > Export in the editor; output goes to `build/`, which git ignores. When you upgrade Godot, change `GODOT_VERSION` in the workflow to match `Chernobog.csproj`.
+
+The macOS build is unsigned: the first time, right-click the app and choose **Open**.
+
 ## Code layout
 
 | Path | What it does |
