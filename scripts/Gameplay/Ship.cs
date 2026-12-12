@@ -131,6 +131,7 @@ public partial class Ship : AnimatableBody3D
 		BuildModel();
 		Players = new Node3D { Name = "Players" };
 		AddChild(Players);
+		AddChild(new ThrusterAudio { Name = "ThrusterAudio" });
 	}
 
 	private void BuildModel()

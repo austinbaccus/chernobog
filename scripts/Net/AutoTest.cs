@@ -39,7 +39,7 @@ public partial class AutoTest : Node
 	private bool _maneuver;
 	private bool _ladder;
 	private bool _tune, _tuneSent;
-	private float _topSpeedSeen;
+	private float _topSpeedSeen, _engineSeen;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
 	private const double ManeuverSeconds = 12;
@@ -208,12 +208,13 @@ public partial class AutoTest : Node
 						world.SetTuning(150f, 2f, 3f);
 					}
 					_topSpeedSeen = Mathf.Max(_topSpeedSeen, world.Ship.Velocity.Length());
+					_engineSeen = Mathf.Max(_engineSeen, world.Ship.GetNode<ThrusterAudio>("ThrusterAudio").Thrust);
 					if (Fly(world, me))
 					{
 						if (_tune && _topSpeedSeen < 60f)
 							Finish(false, $"tuned top speed to 150 m/s but the ship only reached {_topSpeedSeen:0} m/s");
 						else
-							Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; top speed seen {_topSpeedSeen:0} m/s (tuned to {world.Ship.TopSpeed:0}); {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+							Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; top speed seen {_topSpeedSeen:0} m/s (tuned to {world.Ship.TopSpeed:0}); engine sound level max {_engineSeen:0.00}; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
 					}
 				}
 				break;

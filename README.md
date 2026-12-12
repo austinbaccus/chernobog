@@ -54,6 +54,8 @@ The macOS build is unsigned: the first time, right-click the app and choose **Op
 | `scripts/UI/` | Main menu and lobby, built in code |
 | `scripts/Gameplay/World.cs` | The game map: input, host simulation, snapshots, HUD |
 | `scripts/Gameplay/Ship.cs` | The ship: loads the model, its helm, ladders, spawn points and flight |
+| `assets/audio/` | Placeholder thruster loops, made by `tools/make_thruster_audio.py`; swap in real recordings with the same names (keep Loop Mode on Forward in the import settings) |
+| `scripts/Gameplay/ThrusterAudio.cs` | Engine rumble and boost hiss, driven by the ship's thrust |
 | `assets/models/ship/ship.glb` | The ship model the game loads, exported from Blender |
 | `assets/blender/` | `typhoon.blend`, plus `build_ship.py` (generates the ship) and `export_ship.py` (writes `ship.glb`); run both inside Blender |
 | `scripts/Gameplay/PlayerCharacter.cs` | First-person body, prediction and correction |
