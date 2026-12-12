@@ -552,19 +552,20 @@ void sky() {
 			if (_pilotId == id)
 				_pilotId = 0;
 		}
-		var ids = players.Keys.OrderBy(id => id).ToList();
-		for (int i = 0; i < ids.Count; i++)
+		foreach (var id in players.Keys.OrderBy(id => id))
 		{
-			long id = ids[i];
 			if (_characters.ContainsKey(id))
 				continue;
+			// The host's slot numbers keep colours and spawn points the same on
+			// every machine, also for someone joining a game in progress.
+			int slot = Network.Instance.SlotOf(id);
 			var c = new PlayerCharacter
 			{
 				Name = id.ToString(),
 				PeerId = id,
 				PlayerName = players[id],
-				Tint = Tints[i % Tints.Length],
-				SpawnPoint = Ship.SpawnPoint(i),
+				Tint = Tints[slot % Tints.Length],
+				SpawnPoint = Ship.SpawnPoint(slot),
 			};
 			c.VisualParent = _ship.Players;
 			_characters[id] = c;

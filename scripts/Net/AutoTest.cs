@@ -39,6 +39,7 @@ public partial class AutoTest : Node
 	private bool _maneuver;
 	private bool _ladder;
 	private bool _tune, _tuneSent;
+	private bool _late;
 	private float _topSpeedSeen, _engineSeen;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
@@ -71,6 +72,8 @@ public partial class AutoTest : Node
 				_ladder = true;
 			else if (arg == "--tune")
 				_tune = true;
+			else if (arg == "--late")
+				_late = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
@@ -192,6 +195,20 @@ public partial class AutoTest : Node
 						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
 						if (_flightStart < 0)
 							_flightStart = _elapsed;
+						if (_late)
+						{
+							// Joined a game in progress: ride along for a while, in a slot of our own, and stay on the deck.
+							if (_elapsed - _flightStart < 8)
+								break;
+							var slots = net.Players.Keys.Select(net.SlotOf).ToList();
+							if (slots.Distinct().Count() != slots.Count)
+								Finish(false, $"two players share a slot: {string.Join(", ", slots)}");
+							else if (!OnDeck(me))
+								Finish(false, $"joined late but fell off the deck (at {me.Position})");
+							else
+								Finish(true, $"joined a game in progress (slot {net.SlotOf(me.PeerId)} of {net.Players.Count}) and rode 8 s on the deck while the ship flew {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+							break;
+						}
 						if (_maneuver ? _elapsed - _flightStart > ManeuverSeconds + 3 : world.Ship.Position.Length() > FlightDistance)
 						{
 							if (OnDeck(me))
