@@ -34,6 +34,14 @@ public partial class AutoTest : Node
 	private double _shotAt = 3.0;
 	private bool _stay;
 	private bool _hostFlies;
+	private bool _maneuver;
+	private float _minY = 99, _maxY = -99;
+	private double _flightStart = -1;
+	private const double ManeuverSeconds = 12;
+	private Vector3 _lastShipVel;
+	private bool _hasLastVel;
+	private double _accSq, _accMax;
+	private int _accFrames, _jolts;
 	private const float FlightDistance = 200f;
 	private Vector3 _lastShipPos;
 	private bool _hasLastShip;
@@ -52,6 +60,8 @@ public partial class AutoTest : Node
 				_stay = true;
 			else if (arg == "--host-flies")
 				_hostFlies = true;
+			else if (arg == "--maneuver")
+				_maneuver = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
@@ -110,13 +120,19 @@ public partial class AutoTest : Node
 							Finish(true, $"flew the ship {hostWorld.Ship.Position.Length():0} m; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
 						break;
 					}
-					if (hostWorld.PilotId == 0 || hostWorld.PilotId == 1 || hostWorld.Ship.Position.Length() < FlightDistance)
+					if (hostWorld.PilotId == 0 || hostWorld.PilotId == 1)
+						break;
+					if (_flightStart < 0)
+						_flightStart = _elapsed;
+					_minY = Mathf.Min(_minY, mine.Position.Y); _maxY = Mathf.Max(_maxY, mine.Position.Y);
+					bool flownEnough = _maneuver ? _elapsed - _flightStart > ManeuverSeconds - 0.5 : hostWorld.Ship.Position.Length() >= FlightDistance;
+					if (!flownEnough)
 						break;
 					// The ship flew off with us aboard: we should still be standing on the deck.
 					if (!OnDeck(mine))
 						Finish(false, $"host fell off the moving deck (at {mine.Position})");
 					else
-						Finish(true, $"client flew the ship {hostWorld.Ship.Position.Length():0} m with the host aboard; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
+						Finish(true, $"client flew the ship {hostWorld.Ship.Position.Length():0} m with the host aboard; hostY {_minY:0.000}..{_maxY:0.000}; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
 				}
 				break;
 
@@ -140,7 +156,9 @@ public partial class AutoTest : Node
 						float t = (float)_elapsed * 0.8f;
 						var goal = new Vector2(2.5f * Mathf.Cos(t), 2f + 2.5f * Mathf.Sin(t)); // a loop around the middle of the deck
 						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
-						if (world.Ship.Position.Length() > FlightDistance)
+						if (_flightStart < 0)
+							_flightStart = _elapsed;
+						if (_maneuver ? _elapsed - _flightStart > ManeuverSeconds + 3 : world.Ship.Position.Length() > FlightDistance)
 						{
 							if (OnDeck(me))
 								Finish(true, $"rode the ship {world.Ship.Position.Length():0} m on the deck; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
@@ -181,9 +199,28 @@ public partial class AutoTest : Node
 			return false;
 		}
 		world.BotMove = Vector2.Zero;
-		world.BotThrust = new Vector3(0, 0, -1);
-		world.BotTurn = new Vector3(0, 0.002f, 0);
-		return world.Ship.Position.Length() > FlightDistance;
+		if (!_maneuver)
+		{
+			world.BotThrust = new Vector3(0, 0, -1);
+			world.BotTurn = new Vector3(0, 0.002f, 0);
+			return world.Ship.Position.Length() > FlightDistance;
+		}
+		// Keep changing direction: forward, back, sideways, up, with turns that flip.
+		if (_flightStart < 0)
+			_flightStart = _elapsed;
+		double t = _elapsed - _flightStart;
+		int phase = (int)(t / 1.5) % 5;
+		world.BotThrust = phase switch
+		{
+			0 => new Vector3(0, 0, -1),
+			1 => new Vector3(0, 0, 1),
+			2 => new Vector3(1, 0, -0.3f),
+			3 => new Vector3(-1, 0.5f, 0),
+			_ => new Vector3(0, -1, -1),
+		};
+		float sign = ((int)(t / 1.1) % 2 == 0) ? 1f : -1f;
+		world.BotTurn = new Vector3(0.004f * -sign, 0.008f * sign, 0) ;
+		return t > ManeuverSeconds;
 	}
 
 	private static bool OnDeck(PlayerCharacter c)
@@ -209,6 +246,24 @@ public partial class AutoTest : Node
 			_devMax = System.Math.Max(_devMax, System.Math.Abs(dev));
 			_devFrames++;
 		}
+		// Any direction: the on-screen acceleration from frame to frame. The
+		// ship can't really accelerate faster than about 70 m/s², so frames
+		// above 100 m/s² are jolts (rubberbanding).
+		if (_hasLastShip && delta > 0)
+		{
+			var vel = (pos - _lastShipPos) / (float)delta;
+			if (_hasLastVel)
+			{
+				double acc = (vel - _lastShipVel).Length() / delta;
+				_accSq += acc * acc;
+				_accMax = System.Math.Max(_accMax, acc);
+				_accFrames++;
+				if (acc > 100)
+					_jolts++;
+			}
+			_lastShipVel = vel;
+			_hasLastVel = true;
+		}
 		_lastShipPos = pos;
 		_hasLastShip = true;
 	}
@@ -216,7 +271,8 @@ public partial class AutoTest : Node
 	private string Smoothness(World world, PlayerCharacter me)
 	{
 		double rms = _devFrames == 0 ? 0 : System.Math.Sqrt(_devSq / _devFrames);
-		return $"ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}";
+		double accRms = _accFrames == 0 ? 0 : System.Math.Sqrt(_accSq / _accFrames);
+		return $"on-screen accel rms={accRms:0} m/s² max={_accMax:0}, jolts={_jolts}/{_accFrames} frames; ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}; asteroid bumps={world.Ship.Bumps}";
 	}
 
 	private void Finish(bool pass, string detail)

@@ -4,9 +4,13 @@ using Godot;
 namespace Chernobog.Gameplay;
 
 /// <summary>
-/// A player's body: a capsule that walks on the ship's deck. It is a child of
-/// the ship, so its position is in ship space and it rides along as the ship
-/// flies. The host simulates every body from the inputs players send; the
+/// A player's body: a capsule that walks on the ship's deck. Its physics
+/// runs on a copy of the deck that never moves (World.DeckSpace), so how the
+/// ship flies can't disturb walking, and positions are in ship space. What
+/// you see is a separate visual node on the real ship, which copies the
+/// body's position and so rides along as the ship flies.
+///
+/// The host simulates every body from the inputs players send; the
 /// owner also simulates its own body straight away (prediction) and corrects
 /// itself when the host's answer disagrees.
 /// </summary>
@@ -22,6 +26,8 @@ public partial class PlayerCharacter : CharacterBody3D
 	public const uint Layer = 4; // physics layer value of player bodies
 
 	public long PeerId { get; set; }
+	/// <summary>Where the body is drawn: a node on the ship (the body itself lives in the deck's physics space).</summary>
+	public Node3D VisualParent { get; set; }
 	public string PlayerName { get; set; } = "";
 	public Color Tint { get; set; } = Colors.White;
 	public Vector3 SpawnPoint { get; set; }
@@ -56,11 +62,11 @@ public partial class PlayerCharacter : CharacterBody3D
 	{
 		_isOwn = PeerId == Multiplayer.GetUniqueId();
 		CollisionLayer = Layer;
-		CollisionMask = Ship.Layer; // walk on the ship; pass through other players
+		CollisionMask = Ship.Layer; // walk on the deck; pass through other players
 		UpDirection = Vector3.Up;
 		FloorSnapLength = 0.3f;
 		FloorMaxAngle = Mathf.DegToRad(50);
-		// Players live in the ship's space already, so ignore the deck's own motion.
+		// The deck we walk on never moves (see World.DeckSpace), so nothing to follow.
 		PlatformFloorLayers = 0;
 		PlatformWallLayers = 0;
 		PlatformOnLeave = PlatformOnLeaveEnum.DoNothing;
@@ -73,8 +79,8 @@ public partial class PlayerCharacter : CharacterBody3D
 			Position = new Vector3(0, Height / 2, 0),
 		});
 
-		_visual = new Node3D();
-		AddChild(_visual);
+		_visual = new Node3D { Name = Name };
+		VisualParent.AddChild(_visual);
 		var body = new MeshInstance3D
 		{
 			Mesh = new CapsuleMesh { Radius = Radius, Height = Height },
@@ -117,12 +123,10 @@ public partial class PlayerCharacter : CharacterBody3D
 	/// Simulates one tick of walking. The host calls this for every player;
 	/// the owner calls it too, to predict. The same input gives the same result.
 	/// </summary>
-	public void Step(PlayerInput input, Ship ship, float dt)
+	public void Step(PlayerInput input, float dt)
 	{
 		_prevStepPos = Position;
 		SetLook(input.Yaw, input.Pitch);
-		var shipBasis = ship.GlobalBasis.Orthonormalized();
-		UpDirection = shipBasis.Y;
 
 		var wish = new Basis(Vector3.Up, Yaw) * new Vector3(input.Move.X, 0, input.Move.Y);
 		float speed = input.Run ? RunSpeed : WalkSpeed;
@@ -137,9 +141,9 @@ public partial class PlayerCharacter : CharacterBody3D
 		else if (!onFloor)
 			v.Y -= Gravity * dt;
 
-		Velocity = shipBasis * v;
+		Velocity = v;
 		MoveAndSlide();
-		LocalVelocity = shipBasis.Inverse() * Velocity;
+		LocalVelocity = Velocity;
 
 		// Fell off the deck: back to the spawn point.
 		if (Position.Y < -30f || Position.Length() > 200f)
@@ -160,6 +164,7 @@ public partial class PlayerCharacter : CharacterBody3D
 		Yaw = yaw;
 		Pitch = pitch;
 		Rotation = new Vector3(0, yaw, 0);
+		_visual.Rotation = Rotation;
 		_head.Rotation = new Vector3(pitch, 0, 0);
 	}
 
@@ -222,17 +227,24 @@ public partial class PlayerCharacter : CharacterBody3D
 		SetLook(yaw, pitch);
 	}
 
+	public override void _ExitTree()
+	{
+		_visual?.QueueFree();
+	}
+
 	public override void _Process(double delta)
 	{
 		if (!_isOwn)
+		{
+			_visual.Position = Position;
 			return;
+		}
 		float fade = 1f - Mathf.Exp(-15f * (float)delta);
 		_visualOffset = _visualOffset.Lerp(Vector3.Zero, fade);
 		// Physics moves us 60 times a second; draw part way from the last
 		// tick's place so walking looks smooth on faster screens.
 		float f = (float)Engine.GetPhysicsInterpolationFraction();
 		var between = (_prevStepPos - Position) * (1f - f);
-		// Both offsets are in ship space; the visual node is turned by our yaw.
-		_visual.Position = Basis.Inverse() * (_visualOffset + between);
+		_visual.Position = Position + _visualOffset + between;
 	}
 }

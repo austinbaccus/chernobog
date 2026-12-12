@@ -29,6 +29,7 @@ public partial class World : Node3D
 	};
 
 	private Ship _ship;
+	private SubViewport _deckSpace;
 	private AsteroidField _field;
 	private readonly Dictionary<long, PlayerCharacter> _characters = new();
 	private readonly HashSet<long> _readyPeers = new();
@@ -92,6 +93,19 @@ public partial class World : Node3D
 		BuildEnvironment();
 		_ship = new Ship { Name = "Ship" };
 		AddChild(_ship);
+		// Players walk on a copy of the deck in a physics world of its own that
+		// never moves. Walking then comes out the same on every machine however
+		// the ship is flying (moving the real deck under them made the host and
+		// the client disagree whenever the ship turned or changed speed).
+		_deckSpace = new SubViewport
+		{
+			Name = "DeckSpace",
+			OwnWorld3D = true,
+			Size = new Vector2I(2, 2),
+			RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
+		};
+		AddChild(_deckSpace);
+		_deckSpace.AddChild(_ship.MakeDeckCopy());
 		_field = new AsteroidField { Name = "Field" };
 		AddChild(_field);
 		BuildHud();
@@ -340,7 +354,7 @@ void sky() {
 				}
 				else
 				{
-					me.Step(input, _ship, dt);
+					me.Step(input, dt);
 					me.RecordPrediction(input.Seq);
 				}
 			}
@@ -383,7 +397,7 @@ void sky() {
 				}
 				else
 				{
-					c.Step(inp, _ship, dt);
+					c.Step(inp, dt);
 				}
 			}
 		}
@@ -410,21 +424,32 @@ void sky() {
 			return;
 		}
 		// A remote pilot's inputs arrive unevenly. Wait until a few are queued,
-		// then fly one per tick (two if we fall behind), so the ship moves
-		// evenly for everyone watching.
+		// then fly exactly one per tick (two if we fall behind), so the ship
+		// moves evenly for everyone watching.
+		while (_pilotQueue.Count > 0 && _pilotQueue.Peek().Seq <= _pilotAck)
+			_pilotQueue.Dequeue(); // stood in for by a guess already (below)
 		if (!_pilotPrimed && _pilotQueue.Count >= PilotBuffer)
 			_pilotPrimed = true;
-		if (!_pilotPrimed || _pilotQueue.Count == 0)
+		if (!_pilotPrimed)
 		{
-			// Nothing to fly this tick: coast on the last thrust. The pilot's
-			// own copy will be corrected by a hair.
-			_pilotPrimed = false;
+			_ship.Fly(default, true, dt);
+			return;
+		}
+		if (_pilotQueue.Count == 0)
+		{
+			// The next input is late. Guess it's the same as the last one and fly
+			// that in its place, so the ship keeps moving evenly; when the real
+			// one arrives it is skipped, and the pilot's own copy is corrected by
+			// however much the guess was off (usually nothing).
 			_pilotQuiet += dt;
-			var coast = _pilotInput;
-			coast.Turn = Vector3.Zero;
 			if (_pilotQuiet > 0.3)
-				coast.Thrust = Vector3.Zero; // lost touch with the pilot: stop pushing
-			_ship.Fly(coast, true, dt);
+			{
+				_ship.Fly(default, true, dt); // lost touch with the pilot: drift
+				return;
+			}
+			var guess = _pilotInput;
+			guess.Seq = _pilotAck + 1;
+			FlyInput(guess, dt, heard: false);
 			return;
 		}
 		int steps = _pilotQueue.Count > PilotBuffer * 2 ? 2 : 1;
@@ -432,12 +457,13 @@ void sky() {
 			FlyInput(_pilotQueue.Dequeue(), dt);
 	}
 
-	private void FlyInput(PlayerInput input, float dt)
+	private void FlyInput(PlayerInput input, float dt, bool heard = true)
 	{
 		_ship.Fly(input, true, dt);
 		_pilotInput = input;
 		_pilotAck = input.Seq;
-		_pilotQuiet = 0;
+		if (heard)
+			_pilotQuiet = 0;
 	}
 
 	private void HoldAtHelm(PlayerCharacter c)
@@ -484,8 +510,9 @@ void sky() {
 				Tint = Tints[i % Tints.Length],
 				SpawnPoint = new Vector3((i % 4 - 1.5f) * 1.5f, Ship.DeckTop, 2f + (i / 4) * 2f),
 			};
+			c.VisualParent = _ship.Players;
 			_characters[id] = c;
-			_ship.Players.AddChild(c);
+			_deckSpace.AddChild(c);
 		}
 	}
 
@@ -551,6 +578,7 @@ void sky() {
 			_pilotInput = default;
 			_pilotQueue.Clear();
 			_pilotPrimed = false;
+			_pilotAck = 0;
 			HoldAtHelm(c);
 		}
 	}
@@ -697,7 +725,13 @@ void sky() {
 
 		if (_pilotId != MyId)
 		{
-			var pos = a.ShipPos.Lerp(b.ShipPos, t) + b.ShipVel * ahead;
+			// Curve through the two snapshots using their velocities too, so the
+			// ship's speed changes smoothly when it turns or changes thrust.
+			float span = (b.Tick - a.Tick) / (float)Engine.PhysicsTicksPerSecond;
+			float t2 = t * t, t3 = t2 * t;
+			var pos = a.ShipPos * (2 * t3 - 3 * t2 + 1) + a.ShipVel * (span * (t3 - 2 * t2 + t))
+				+ b.ShipPos * (-2 * t3 + 3 * t2) + b.ShipVel * (span * (t3 - t2));
+			pos += b.ShipVel * ahead;
 			var basis = new Basis(a.ShipRot.Slerp(b.ShipRot, t).Normalized());
 			if (ahead > 0)
 				basis = Ship.Turned(basis, b.ShipTurn * ahead);

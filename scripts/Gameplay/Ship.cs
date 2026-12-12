@@ -1,12 +1,13 @@
+using System.Collections.Generic;
 using Godot;
 
 namespace Chernobog.Gameplay;
 
 /// <summary>
-/// The ship: a flat deck players walk on, with a helm at the front. Player
-/// characters are children of the ship and live in its local space, so they
-/// ride along wherever it flies, and "down" on the deck is always the ship's
-/// down. The host flies it from the pilot's input. A client at the helm
+/// The ship: a flat deck players walk on, with a helm at the front. Players
+/// are drawn as children of the ship, in its local space, so they ride along
+/// wherever it flies, and "down" on the deck is always the ship's down. (They
+/// walk on a still copy of the deck; see World.DeckSpace.) The host flies it from the pilot's input. A client at the helm
 /// flies its own copy too (prediction) and is corrected by the host; other
 /// clients replay the host's snapshots a moment behind, smoothly.
 /// </summary>
@@ -29,13 +30,15 @@ public partial class Ship : AnimatableBody3D
 
 	public const uint Layer = 1; // physics layer value of the ship's hull
 
-	/// <summary>Players are added here.</summary>
+	/// <summary>Players' visuals are added here.</summary>
 	public Node3D Players { get; private set; }
 
 	/// <summary>Current velocity (as simulated, or as last reported by the host).</summary>
 	public Vector3 Velocity { get; private set; }
 	/// <summary>Local pitch, yaw and roll rates in radians per second.</summary>
 	public Vector3 TurnRate { get; private set; }
+	/// <summary>How many times this copy of the ship has hit an asteroid.</summary>
+	public int Bumps { get; private set; }
 
 	public override void _Ready()
 	{
@@ -75,11 +78,28 @@ public partial class Ship : AnimatableBody3D
 		AddBox(new Vector3(0.9f, 0.9f, 0.15f), new Vector3(0, DeckTop + 0.9f, HelmSeat.Z + 0.5f), trim);
 	}
 
+	private readonly List<(Vector3 Size, Vector3 At)> _solidBoxes = new();
+
 	private void AddBox(Vector3 size, Vector3 at, Material material, bool collide = false)
 	{
 		AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Position = at, MaterialOverride = material });
 		if (collide)
+		{
 			AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Position = at });
+			_solidBoxes.Add((size, at));
+		}
+	}
+
+	/// <summary>
+	/// A still copy of the parts you can stand on or bump into, for players
+	/// to walk on in the deck's own physics space.
+	/// </summary>
+	public StaticBody3D MakeDeckCopy()
+	{
+		var body = new StaticBody3D { Name = "Deck", CollisionLayer = Layer, CollisionMask = 0 };
+		foreach (var (size, at) in _solidBoxes)
+			body.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Position = at });
+		return body;
 	}
 
 	/// <summary>
@@ -111,6 +131,7 @@ public partial class Ship : AnimatableBody3D
 		{
 			// Bump off asteroids: lose most of the speed into the rock and slide along it.
 			var n = hit.GetNormal();
+			Bumps++;
 			v = v.Slide(n) * 0.6f;
 			MoveAndCollide(hit.GetRemainder().Slide(n));
 		}
