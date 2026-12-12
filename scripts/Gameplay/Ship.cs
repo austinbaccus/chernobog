@@ -85,11 +85,23 @@ public partial class Ship : AnimatableBody3D
 		return best < LadderReach;
 	}
 
-	public const float Acceleration = 22f;
-	public const float BoostFactor = 3f;
+	public const float DefaultAcceleration = 22f;
+	public const float DefaultBoostFactor = 3f;
+	public const float DefaultMaxTurnRate = 2.5f;
 	public const float Drag = 0.45f; // top speed is Acceleration / Drag, about 50 m/s
-	public const float MaxTurnRate = 2.5f; // radians per second from the mouse
 	public const float RollRate = 1.2f;
+
+	// Flight tuning. The host sets it (from the F3 debug menu) and sends it to
+	// everyone, so a pilot's prediction flies the same ship as the host's.
+	public float Acceleration = DefaultAcceleration;
+	public float BoostFactor = DefaultBoostFactor;
+	public float MaxTurnRate = DefaultMaxTurnRate; // radians per second from the mouse
+	/// <summary>Top speed without boost, in m/s.</summary>
+	public float TopSpeed
+	{
+		get => Acceleration / Drag;
+		set => Acceleration = value * Drag;
+	}
 
 	public const uint Layer = 1; // physics layer value of the ship's hull
 	/// <summary>

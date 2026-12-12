@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Chernobog.Net;
+using Chernobog.UI;
 using Godot;
 
 namespace Chernobog.Gameplay;
@@ -90,6 +91,7 @@ public partial class World : Node3D
 
 	private Label _status, _prompt, _controls;
 	private Control _pauseMenu;
+	private DebugMenu _debug;
 
 	public Ship Ship => _ship;
 	public AsteroidField Field => _field;
@@ -228,6 +230,11 @@ void sky() {
 		var leave = new Button { Text = "Leave game" };
 		leave.Pressed += () => Network.Instance.EndSession(Multiplayer.IsServer() ? "You stopped hosting." : "");
 		box.AddChild(leave);
+
+		_debug = new DebugMenu { Name = "DebugMenu" };
+		layer.AddChild(_debug);
+		_debug.Init(_ship);
+		_debug.Changed = SetTuning;
 	}
 
 	private void SetCaptured(bool on)
@@ -285,6 +292,8 @@ void sky() {
 		{
 			if (key.Keycode == Key.Escape)
 				SetCaptured(!_captured);
+			else if (key.Keycode == Key.F3)
+				ToggleDebug();
 			else if (key.PhysicalKeycode == Key.F && _captured)
 				RequestUse();
 		}
@@ -305,6 +314,26 @@ void sky() {
 				// Turn the camera now rather than at the next physics tick.
 				CharacterOf(MyId)?.SetLook(_lookYaw, _lookPitch);
 			}
+		}
+	}
+
+	/// <summary>Asks the host to change the ship's flight tuning for everyone (the debug menu does this).</summary>
+	public void SetTuning(float topSpeed, float boost, float turnRate) => RpcId(1, MethodName.RequestTuning, topSpeed, boost, turnRate);
+
+	/// <summary>F3: shows or hides the debug menu, freeing the mouse to use it.</summary>
+	private void ToggleDebug()
+	{
+		_debug.Visible = !_debug.Visible;
+		if (_debug.Visible)
+		{
+			_debug.Refresh();
+			_captured = false;
+			_pauseMenu.Visible = false;
+			Input.MouseMode = Input.MouseModeEnum.Visible;
+		}
+		else if (DisplayServer.GetName() != "headless")
+		{
+			SetCaptured(true);
 		}
 	}
 
@@ -560,6 +589,21 @@ void sky() {
 		long id = Multiplayer.GetRemoteSenderId();
 		_readyPeers.Add(id);
 		RpcId(id, MethodName.SetupField, _field.Seed, _field.Time);
+		RpcId(id, MethodName.ApplyTuning, _ship.TopSpeed, _ship.BoostFactor, _ship.MaxTurnRate);
+	}
+
+	/// <summary>Debug menu: anyone may ask the host to change the ship's flight tuning; the host tells everyone.</summary>
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RequestTuning(float topSpeed, float boost, float turnRate)
+	{
+		if (!Multiplayer.IsServer())
+			return;
+		topSpeed = Mathf.Clamp(topSpeed, 1f, 1000f);
+		boost = Mathf.Clamp(boost, 1f, 20f);
+		turnRate = Mathf.Clamp(turnRate, 0.1f, 20f);
+		ApplyTuning(topSpeed, boost, turnRate);
+		foreach (long peer in _readyPeers)
+			RpcId(peer, MethodName.ApplyTuning, topSpeed, boost, turnRate);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
@@ -633,6 +677,15 @@ void sky() {
 		var rot = _ship.Basis.GetRotationQuaternion();
 		foreach (long peer in _readyPeers)
 			RpcId(peer, MethodName.Snapshot, _tick, _ship.Position, rot, _ship.Velocity, _ship.TurnRate, _pilotId, _pilotAck, _field.Time, bodies);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void ApplyTuning(float topSpeed, float boost, float turnRate)
+	{
+		_ship.TopSpeed = topSpeed;
+		_ship.BoostFactor = boost;
+		_ship.MaxTurnRate = turnRate;
+		_debug.Refresh();
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]

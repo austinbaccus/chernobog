@@ -38,6 +38,8 @@ public partial class AutoTest : Node
 	private bool _hostFlies;
 	private bool _maneuver;
 	private bool _ladder;
+	private bool _tune, _tuneSent;
+	private float _topSpeedSeen;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
 	private const double ManeuverSeconds = 12;
@@ -67,6 +69,8 @@ public partial class AutoTest : Node
 				_maneuver = true;
 			else if (arg == "--ladder")
 				_ladder = true;
+			else if (arg == "--tune")
+				_tune = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
@@ -197,8 +201,20 @@ public partial class AutoTest : Node
 						}
 						break;
 					}
+					if (_tune && !_tuneSent)
+					{
+						// As if from the F3 menu: a much faster ship, which the host must fly too.
+						_tuneSent = true;
+						world.SetTuning(150f, 2f, 3f);
+					}
+					_topSpeedSeen = Mathf.Max(_topSpeedSeen, world.Ship.Velocity.Length());
 					if (Fly(world, me))
-						Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+					{
+						if (_tune && _topSpeedSeen < 60f)
+							Finish(false, $"tuned top speed to 150 m/s but the ship only reached {_topSpeedSeen:0} m/s");
+						else
+							Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; top speed seen {_topSpeedSeen:0} m/s (tuned to {world.Ship.TopSpeed:0}); {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+					}
 				}
 				break;
 
