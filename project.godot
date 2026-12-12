@@ -12,16 +12,24 @@ config_version=5
 
 config/name="Chernobog"
 config/features=PackedStringArray("4.6", "Forward Plus")
+config/version="0.1.0"
+run/main_scene="res://scenes/MainMenu.tscn"
 config/icon="res://icon.svg"
+
+[autoload]
+
+Network="*res://scripts/Net/Network.cs"
 
 [dotnet]
 
 project/assembly_name="Chernobog"
 
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/aspect="expand"
+
 [physics]
 
 3d/physics_engine="Jolt Physics"
-
-[rendering]
-
-rendering_device/driver.windows="d3d12"
