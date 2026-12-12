@@ -262,7 +262,7 @@ public partial class AutoTest : Node
 
 	private static readonly Vector2[] HelmPath =
 	{
-		new(-1.4f, 6.6f), new(-1.4f, 1.6f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
+		new(-1.4f, 6.6f), new(-1.4f, 1.6f), new(0f, 0.5f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
 	};
 	private int _helmLeg;
 

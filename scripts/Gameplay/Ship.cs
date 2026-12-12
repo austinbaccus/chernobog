@@ -21,10 +21,10 @@ public partial class Ship : AnimatableBody3D
 	// They mirror assets/blender/build_ship.py, where Blender's (x, y, z) is (x, z, -y) here.
 	/// <summary>Floor of the upper bridge, in the tower.</summary>
 	public const float BridgeFloor = 14.05f;
-	/// <summary>Where the pilot's feet go: the port helm chair on the upper bridge.</summary>
-	public static readonly Vector3 HelmSeat = new(-0.95f, BridgeFloor, 0.25f);
-	/// <summary>Where the pilot stands after leaving the helm.</summary>
-	public static readonly Vector3 HelmExit = new(0f, BridgeFloor, 1.3f);
+	/// <summary>Where the pilot's feet go: the helm chair in the cockpit at the front of the upper bridge.</summary>
+	public static readonly Vector3 HelmSeat = new(0f, BridgeFloor, -3.5f);
+	/// <summary>Where the pilot stands after leaving the helm: just behind the cockpit, on the bridge.</summary>
+	public static readonly Vector3 HelmExit = new(0f, BridgeFloor, -1.9f);
 	/// <summary>How close (on the floor) a player must be to take the helm.</summary>
 	public const float HelmReach = 2.2f;
 
@@ -33,7 +33,7 @@ public partial class Ship : AnimatableBody3D
 		new((index % 4 - 1.5f) * 0.9f, BridgeFloor, 6.6f + (index / 4 % 2) * 0.7f);
 
 	public static bool OnUpperBridge(Vector3 p) =>
-		p.Y > BridgeFloor - 0.3f && p.Y < BridgeFloor + 0.7f && Mathf.Abs(p.X) < 2.5f && p.Z > -2.7f && p.Z < 21.2f;
+		p.Y > BridgeFloor - 0.3f && p.Y < BridgeFloor + 0.7f && Mathf.Abs(p.X) < 2.5f && p.Z > -6.0f && p.Z < 21.2f;
 
 	/// <summary>
 	/// Every ladder, as the places you stand at each level, bottom to top.
@@ -100,8 +100,6 @@ public partial class Ship : AnimatableBody3D
 
 	/// <summary>Players' visuals are added here.</summary>
 	public Node3D Players { get; private set; }
-	/// <summary>Looks at the ship from behind and above; the pilot flies with it (the bridge has no forward window).</summary>
-	public Camera3D PilotCamera { get; private set; }
 
 	/// <summary>Current velocity (as simulated, or as last reported by the host).</summary>
 	public Vector3 Velocity { get; private set; }
@@ -121,9 +119,6 @@ public partial class Ship : AnimatableBody3D
 		BuildModel();
 		Players = new Node3D { Name = "Players" };
 		AddChild(Players);
-		PilotCamera = new Camera3D { Name = "PilotCamera", Position = new Vector3(0, 46, 150), Near = 0.5f, Far = 4000f, Fov = 70f };
-		AddChild(PilotCamera);
-		PilotCamera.LookAtFromPosition(PilotCamera.Position, new Vector3(0, 4, -60), Vector3.Up);
 	}
 
 	private void BuildModel()

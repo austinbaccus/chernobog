@@ -24,7 +24,7 @@ Type the host's address (optionally `address:port`) and press **Join game**.
 
 ## In the game
 
-Everyone spawns in first person as a capsule on the upper bridge of a 175 m ship, in the middle of a field of spinning asteroid cubes. The ship has three decks, an upper bridge in the tower and a lower bridge under the hull; stairs join the three decks and ladders join everything else. One player at a time can fly the ship from the helm at the front of the upper bridge; everyone else is free to walk around inside.
+Everyone spawns in first person as a capsule on the upper bridge of a 175 m ship, in the middle of a field of spinning asteroid cubes. The ship has three decks, an upper bridge in the tower and a lower bridge under the hull; stairs join the three decks and ladders join everything else. One player at a time can fly the ship from the helm, in the cockpit at the front of the upper bridge, looking out of its forward window; everyone else is free to walk around inside.
 
 | | Walking | At the helm |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Everyone spawns in first person as a capsule on the upper bridge of a 175 m ship
 | Mouse | Look | Steer (pitch and yaw) |
 | Other | F near the helm takes it; F at a ladder climbs it (look up or down to choose) | Q/E roll, F leaves the helm |
 
-Esc opens a menu (Resume, Leave game) and frees the mouse; click to capture it again. The bridge has no forward window, so the pilot flies from a camera behind the ship. Ladders move you a level at a time for now rather than being climbed, and doors stand open.
+Esc opens a menu (Resume, Leave game) and frees the mouse; click to capture it again. Ladders move you a level at a time for now rather than being climbed, and doors stand open.
 
 How it's networked: the host runs the real simulation of every body and the ship. Each client sends its controls every physics tick (repeating the last few, so a lost packet loses nothing) and moves its own body right away (prediction), then corrects to the host's snapshot, which comes back every tick. A client at the helm flies its own copy of the ship the same way. Everything else a client sees (the ship, when someone else flies, and other players) is replayed from the host's snapshots a little behind (100 ms, more when packets have been arriving unevenly), so there is always a snapshot either side of the moment on screen. The replay clock catches up by running up to 5% fast or slow, never by jumping, so motion stays even. Bodies walk on a still copy of the ship's interior in a physics world of their own, so the ship's flying never disturbs walking, and are drawn on the real ship, so it carries riders with it. The asteroid field is built on every machine from one seed the host sends.
 

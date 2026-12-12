@@ -265,14 +265,6 @@ void sky() {
 
 		var me = CharacterOf(MyId);
 		bool piloting = _pilotId == MyId;
-		// The bridge has no forward window: the pilot flies from a camera behind the ship.
-		if (me?.Camera != null && _ship.PilotCamera.Current != piloting)
-		{
-			if (piloting)
-				_ship.PilotCamera.MakeCurrent();
-			else
-				me.Camera.MakeCurrent();
-		}
 		_prompt.Text = "";
 		if (piloting)
 			_prompt.Text = "Flying the ship   ·   F to leave the helm";
@@ -502,12 +494,13 @@ void sky() {
 
 	private void HoldAtHelm(PlayerCharacter c)
 	{
+		// The pilot looks straight ahead out of the cockpit window; the mouse steers the ship instead.
 		c.Respawn(Ship.HelmSeat);
-		c.SetLook(0f, -0.05f);
+		c.SetLook(0f, 0f);
 		if (c.PeerId == MyId)
 		{
 			_lookYaw = 0f;
-			_lookPitch = -0.05f;
+			_lookPitch = 0f;
 		}
 	}
 
