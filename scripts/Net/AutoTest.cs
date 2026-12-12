@@ -43,7 +43,7 @@ public partial class AutoTest : Node
 	private float _topSpeedSeen, _engineSeen;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
-	private const double ManeuverSeconds = 12;
+	private double ManeuverSeconds = 12;
 	private Vector3 _lastShipVel;
 	private bool _hasLastVel;
 	private double _accSq, _accMax;
@@ -68,6 +68,11 @@ public partial class AutoTest : Node
 				_hostFlies = true;
 			else if (arg == "--maneuver")
 				_maneuver = true;
+			else if (arg.StartsWith("--maneuver="))
+			{
+				_maneuver = true;
+				ManeuverSeconds = double.Parse(arg.Split('=', 2)[1], System.Globalization.CultureInfo.InvariantCulture);
+			}
 			else if (arg == "--ladder")
 				_ladder = true;
 			else if (arg == "--tune")
@@ -116,6 +121,11 @@ public partial class AutoTest : Node
 		}
 		var net = Network.Instance;
 		var scene = GetTree().CurrentScene;
+		if (Role != "reject" && net.LastEndReason != "")
+		{
+			Finish(false, $"the session ended: {net.LastEndReason}");
+			return;
+		}
 		switch (Role)
 		{
 			case "host":
@@ -362,6 +372,10 @@ public partial class AutoTest : Node
 		if (_stay)
 			return;
 		// Linger so the other side can finish its own checks before we drop out.
-		GetTree().CreateTimer(Role == "host" ? 2.0 : 0.5).Timeout += () => GetTree().Quit(pass ? 0 : 1);
+		GetTree().CreateTimer(Role == "host" ? 2.0 : 0.5).Timeout += () =>
+		{
+			Network.Instance.Leave(); // hang up the way the game does, saying goodbye
+			GetTree().Quit(pass ? 0 : 1);
+		};
 	}
 }

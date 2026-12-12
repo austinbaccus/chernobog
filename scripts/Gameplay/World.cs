@@ -269,6 +269,9 @@ void sky() {
 		}
 		string pilot = _pilotId == 0 ? "nobody" : net.Players.GetValueOrDefault(_pilotId, "?");
 		_status.Text = $"{net.Players.Count} player(s){ping}\nHelm: {pilot}   ·   Speed {_ship.Velocity.Length():0} m/s";
+		if (!Multiplayer.IsServer() && _snaps.Count > 0
+			&& net.SilenceFrom(1) >= Network.QuietSeconds)
+			_status.Text += $"\nConnection to the host interrupted ({net.SilenceFrom(1):0} s)… waiting";
 
 		var me = CharacterOf(MyId);
 		bool piloting = _pilotId == MyId;
@@ -612,6 +615,7 @@ void sky() {
 	{
 		if (!Multiplayer.IsServer())
 			return;
+		Network.Instance.Heard(Multiplayer.GetRemoteSenderId());
 		var c = CharacterOf(Multiplayer.GetRemoteSenderId());
 		if (c == null)
 			return;
@@ -700,6 +704,7 @@ void sky() {
 	private void Snapshot(int tick, Vector3 shipPos, Quaternion shipRot, Vector3 shipVel, Vector3 shipTurn,
 		long pilot, int pilotAck, double fieldTime, Godot.Collections.Array bodies)
 	{
+		Network.Instance.Heard(1);
 		bool wasPilot = _pilotId == MyId;
 		if (wasPilot && pilot != MyId)
 		{
