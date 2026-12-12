@@ -181,8 +181,11 @@ public partial class AutoTest : Node
 			return false;
 		}
 		world.BotMove = Vector2.Zero;
-		world.BotThrust = new Vector3(0, 0, -1);
-		world.BotTurn = new Vector3(0, 0.002f, 0);
+		// Zigzag: swing the nose one way, then the other, strafing against
+		// the turn, so the ship's course keeps changing.
+		bool left = ((int)(_elapsed / 1.2)) % 2 == 0;
+		world.BotThrust = new Vector3(left ? 0.6f : -0.6f, 0, -1);
+		world.BotTurn = new Vector3(0, left ? 0.02f : -0.02f, 0);
 		return world.Ship.Position.Length() > FlightDistance;
 	}
 
@@ -200,12 +203,14 @@ public partial class AutoTest : Node
 	private void Measure(World world, PlayerCharacter me, double delta)
 	{
 		var pos = world.Ship.GlobalPosition;
-		float speed = world.Ship.Velocity.Length();
+		var vel = world.Ship.Velocity;
+		float speed = vel.Length();
 		if (_hasLastShip && speed > 10f && delta > 0)
 		{
-			double step = pos.DistanceTo(_lastShipPos) / delta;
-			double dev = (step - speed) / speed;
-			_devSq += dev * dev;
+			// Compare the whole step (direction too) with the ship's velocity,
+			// so being pulled sideways or back counts, not only speed changes.
+			var step = (pos - _lastShipPos) / (float)delta;
+			double dev = (step - vel).Length() / speed;			_devSq += dev * dev;
 			_devMax = System.Math.Max(_devMax, System.Math.Abs(dev));
 			_devFrames++;
 		}
@@ -216,7 +221,7 @@ public partial class AutoTest : Node
 	private string Smoothness(World world, PlayerCharacter me)
 	{
 		double rms = _devFrames == 0 ? 0 : System.Math.Sqrt(_devSq / _devFrames);
-		return $"ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}";
+		return $"ship speed wobble rms={rms * 100:0.0}% max={_devMax * 100:0}% over {_devFrames} frames; own corrections={me.Corrections} total={me.CorrectionDistance:0.00} m; ship corrections={world.ShipCorrections}; extrapolated frames={world.ExtrapolatedFrames}; replay delay={world.InterpDelay:0.0} ticks";
 	}
 
 	private void Finish(bool pass, string detail)

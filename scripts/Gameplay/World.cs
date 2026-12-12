@@ -48,9 +48,15 @@ public partial class World : Node3D
 	private bool _pilotPrimed;
 	private int _pilotAck;
 
-	// Client: recent snapshots, replayed InterpTicks behind the newest so
-	// there is always one before and one after the moment being drawn.
+	// Client: recent snapshots, replayed a little behind the newest so there
+	// is always one before and one after the moment being drawn. The delay is
+	// InterpTicks plus however unevenly snapshots have been arriving lately.
 	public const int InterpTicks = 6;
+	public const int MaxInterpTicks = 20;
+	/// <summary>Seconds of snapshot arrival times kept to judge lag and unevenness.</summary>
+	private const double ArrivalWindow = 3.0;
+	/// <summary>The most the replay clock may run fast or slow while catching up (0.05 = 5%).</summary>
+	private const double MaxClockSlew = 0.05;
 	/// <summary>Pilot inputs the host holds in hand before flying them, to ride out uneven arrival.</summary>
 	public const int PilotBuffer = 3;
 	private struct Snap
@@ -63,13 +69,21 @@ public partial class World : Node3D
 	}
 	private readonly List<Snap> _snaps = new();
 	private double _clock;
-	private double _tickOffset;
+	private double _tickOffset;      // replay tick = clock * tick rate + this, eased toward the target
+	private double _targetOffset;
 	private bool _clockSynced;
+	private readonly Queue<(double Clock, double Sample)> _arrivals = new();
+	/// <summary>Client: how far behind the newest snapshot the replay runs, in ticks.</summary>
+	public double InterpDelay { get; private set; } = InterpTicks;
 	// Client at the helm: the ship it predicted after each of its inputs.
 	private readonly List<(int Seq, Vector3 Pos, Quaternion Rot, Vector3 Vel)> _shipHistory = new();
 	private readonly List<PlayerInput> _recentInputs = new();
+	// Client at the helm: the field time the host will fly our latest input at.
+	private double _pilotFieldTime;
 	/// <summary>Client at the helm: how often the host's answer moved our ship.</summary>
 	public int ShipCorrections { get; private set; }
+	/// <summary>Client: frames drawn past the newest snapshot (guessing ahead).</summary>
+	public int ExtrapolatedFrames { get; private set; }
 
 	private Label _status, _prompt, _controls;
 	private Control _pauseMenu;
@@ -218,7 +232,7 @@ void sky() {
 		if (!Multiplayer.IsServer())
 		{
 			_clock += delta;
-			ShowSnapshots();
+			ShowSnapshots(delta);
 		}
 		_ship.ShowBetweenTicks((float)Engine.GetPhysicsInterpolationFraction(), (float)delta);
 
@@ -331,6 +345,13 @@ void sky() {
 					HoldAtHelm(me);
 					me.ClearPrediction();
 					// Fly our own copy of the ship now; the host's answer corrects it later.
+					// The rocks must be turned as the host will have them when it flies
+					// this input, not as replayed (behind), or bumps into them disagree.
+					if (_snaps.Count > 0 && _shipHistory.Count > 0)
+					{
+						_pilotFieldTime = _snaps[^1].FieldTime + _shipHistory.Count * (double)dt;
+						_field.ShowTime(_pilotFieldTime);
+					}
 					_ship.BeginTick();
 					_ship.Fly(input, true, dt);
 					_ship.EndTick();
@@ -617,18 +638,7 @@ void sky() {
 		if (_snaps.Count == 0 || tick > _snaps[^1].Tick)
 			_snaps.Add(snap);
 
-		// Track how the host's tick count lines up with our clock, smoothed so
-		// uneven arrival doesn't make playback speed up and slow down.
-		double sample = tick - _clock * Engine.PhysicsTicksPerSecond;
-		if (!_clockSynced || System.Math.Abs(sample - _tickOffset) > 30)
-		{
-			_tickOffset = sample;
-			_clockSynced = true;
-		}
-		else
-		{
-			_tickOffset += (sample - _tickOffset) * 0.005;
-		}
+		TrackArrival(tick);
 
 		if (pilot == MyId)
 		{
@@ -672,20 +682,54 @@ void sky() {
 		_ship.Correct(dPos, dRot, dVel);
 	}
 
-	/// <summary>Client: draws the ship, the field and other players as they were InterpTicks ago.</summary>
-	private void ShowSnapshots()
+	/// <summary>
+	/// Client: lines the host's tick count up with our clock. A snapshot can
+	/// arrive late but never early, so the earliest-arriving one of the last
+	/// few seconds marks the host's "now"; the spread between that and the
+	/// latest-arriving one says how much delay we need to always have the
+	/// next snapshot in hand.
+	/// </summary>
+	private void TrackArrival(int tick)
+	{
+		double sample = tick - _clock * Engine.PhysicsTicksPerSecond;
+		_arrivals.Enqueue((_clock, sample));
+		while (_arrivals.Count > 1 && _clock - _arrivals.Peek().Clock > ArrivalWindow)
+			_arrivals.Dequeue();
+		double newest = double.MinValue, latest = double.MaxValue;
+		foreach (var (_, s) in _arrivals)
+		{
+			newest = System.Math.Max(newest, s);
+			latest = System.Math.Min(latest, s);
+		}
+		InterpDelay = System.Math.Clamp(InterpTicks + (newest - latest) - 2, InterpTicks, MaxInterpTicks);
+		_targetOffset = newest - InterpDelay;
+		if (!_clockSynced || System.Math.Abs(_targetOffset - _tickOffset) > 30)
+		{
+			// First snapshot, or far out (a long stall): jump straight there.
+			_tickOffset = _targetOffset;
+			_clockSynced = true;
+		}
+	}
+
+	/// <summary>Client: draws the ship, the field and other players as they were InterpDelay ticks ago.</summary>
+	private void ShowSnapshots(double delta)
 	{
 		if (_snaps.Count == 0)
 			return;
-		double rt = _clock * Engine.PhysicsTicksPerSecond + _tickOffset - InterpTicks;
+		// Ease the replay clock toward the target by running it slightly fast
+		// or slow, never by jumping, so motion on screen stays even.
+		double err = _targetOffset - _tickOffset;
+		double maxStep = MaxClockSlew * delta * Engine.PhysicsTicksPerSecond;
+		_tickOffset += System.Math.Clamp(err * (1 - System.Math.Exp(-2 * delta)), -maxStep, maxStep);
+		double rt = _clock * Engine.PhysicsTicksPerSecond + _tickOffset;
 		while (_snaps.Count > 2 && _snaps[1].Tick <= rt)
 			_snaps.RemoveAt(0);
 
 		Snap a = _snaps[0], b = a;
-		float t = 0f, ahead = 0f;
-		if (rt >= _snaps[^1].Tick)
+		float t = 0f, ahead = 0f;		if (rt >= _snaps[^1].Tick)
 		{
 			// Ran past the newest snapshot (a late packet): carry on along its course briefly.
+			ExtrapolatedFrames++;
 			a = b = _snaps[^1];
 			ahead = (float)System.Math.Min(rt - b.Tick, 15) / Engine.PhysicsTicksPerSecond;
 		}
@@ -703,7 +747,10 @@ void sky() {
 				basis = Ship.Turned(basis, b.ShipTurn * ahead);
 			_ship.ShowAt(pos, basis.GetRotationQuaternion(), a.ShipVel.Lerp(b.ShipVel, t), b.ShipTurn);
 		}
-		_field.ShowTime(Mathf.Lerp(a.FieldTime, b.FieldTime, t) + ahead);
+		if (_pilotId == MyId && _shipHistory.Count > 0)
+			_field.ShowTime(_pilotFieldTime + Engine.GetPhysicsInterpolationFraction() / Engine.PhysicsTicksPerSecond);
+		else
+			_field.ShowTime(Mathf.Lerp(a.FieldTime, b.FieldTime, t) + ahead);
 
 		foreach (var (id, nb) in b.Bodies)
 		{
