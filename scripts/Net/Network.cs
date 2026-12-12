@@ -36,6 +36,13 @@ public partial class Network : Node
 
 	/// <summary>Peer id -> display name, the same on every machine.</summary>
 	public Dictionary<long, string> Players { get; } = new();
+	/// <summary>
+	/// Each player's slot (0 = host), which picks their colour and spawn point.
+	/// The host gives a newcomer the lowest free slot, so players who join a
+	/// game in progress never take someone else's.
+	/// </summary>
+	public Dictionary<long, int> Slots { get; } = new();
+	public int SlotOf(long id) => Slots.GetValueOrDefault(id, 0);
 	public bool IsHosting { get; private set; }
 	public bool IsOnline => Multiplayer.MultiplayerPeer is ENetMultiplayerPeer;
 	public bool InGame { get; private set; }
@@ -240,6 +247,7 @@ public partial class Network : Node
 		Port = port;
 		LocalName = name;
 		Players[1] = name;
+		Slots[1] = 0;
 		PortMapper.Open(port);
 		EmitSignal(SignalName.PortMapperChanged);
 		EmitSignal(SignalName.PlayersChanged);
@@ -304,6 +312,7 @@ public partial class Network : Node
 		IsHosting = false;
 		InGame = false;
 		Players.Clear();
+		Slots.Clear();
 		_peers.Clear();
 		_hostReason = "";
 		_joinTimer = null;
@@ -387,8 +396,6 @@ public partial class Network : Node
 		string reason = "";
 		if (version != Version)
 			reason = $"Version mismatch: the host has {Version} and you have {version}. Update the game and try again.";
-		else if (InGame)
-			reason = "That game has already started.";
 		if (reason != "")
 		{
 			Log($"turning away peer {id} ('{name}', version {version}): {reason}");
@@ -409,7 +416,15 @@ public partial class Network : Node
 		if (name.Length > 24)
 			name = name[..24];
 		Players[id] = UniqueName(name);
-		Log($"{Who(id)} joined the lobby");
+		int slot = 0;
+		while (Slots.ContainsValue(slot))
+			slot++;
+		Slots[id] = slot;
+		Log($"{Who(id)} joined the {(InGame ? "game in progress" : "lobby")} (slot {slot})");
+		// A game in progress: the newcomer goes straight into it. (Before the
+		// player list, so its main menu knows not to open the lobby.)
+		if (InGame)
+			RpcId(id, MethodName.LoadGame);
 		BroadcastPlayers();
 	}
 
@@ -431,12 +446,15 @@ public partial class Network : Node
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void SyncPlayers(Godot.Collections.Dictionary players)
+	private void SyncPlayers(Godot.Collections.Dictionary players, Godot.Collections.Dictionary slots)
 	{
 		bool firstTime = !Players.ContainsKey(Multiplayer.GetUniqueId());
 		Players.Clear();
 		foreach (var (k, v) in players)
 			Players[k.AsInt64()] = v.AsString();
+		Slots.Clear();
+		foreach (var (k, v) in slots)
+			Slots[k.AsInt64()] = v.AsInt32();
 		if (firstTime && Players.ContainsKey(Multiplayer.GetUniqueId()))
 			EmitSignal(SignalName.Joined);
 		EmitSignal(SignalName.PlayersChanged);
@@ -458,7 +476,12 @@ public partial class Network : Node
 		var dict = new Godot.Collections.Dictionary();
 		foreach (var (k, v) in Players)
 			dict[k] = v;
-		Rpc(MethodName.SyncPlayers, dict);
+		foreach (var gone in Slots.Keys.Where(id => !Players.ContainsKey(id)).ToList())
+			Slots.Remove(gone);
+		var slots = new Godot.Collections.Dictionary();
+		foreach (var (k, v) in Slots)
+			slots[k] = v;
+		Rpc(MethodName.SyncPlayers, dict, slots);
 		EmitSignal(SignalName.PlayersChanged);
 	}
 

@@ -38,6 +38,9 @@ public partial class AutoTest : Node
 	private bool _hostFlies;
 	private bool _maneuver;
 	private bool _ladder;
+	private bool _tune, _tuneSent;
+	private bool _late;
+	private float _topSpeedSeen, _engineSeen;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
 	private double ManeuverSeconds = 12;
@@ -72,6 +75,10 @@ public partial class AutoTest : Node
 			}
 			else if (arg == "--ladder")
 				_ladder = true;
+			else if (arg == "--tune")
+				_tune = true;
+			else if (arg == "--late")
+				_late = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
@@ -198,6 +205,20 @@ public partial class AutoTest : Node
 						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
 						if (_flightStart < 0)
 							_flightStart = _elapsed;
+						if (_late)
+						{
+							// Joined a game in progress: ride along for a while, in a slot of our own, and stay on the deck.
+							if (_elapsed - _flightStart < 8)
+								break;
+							var slots = net.Players.Keys.Select(net.SlotOf).ToList();
+							if (slots.Distinct().Count() != slots.Count)
+								Finish(false, $"two players share a slot: {string.Join(", ", slots)}");
+							else if (!OnDeck(me))
+								Finish(false, $"joined late but fell off the deck (at {me.Position})");
+							else
+								Finish(true, $"joined a game in progress (slot {net.SlotOf(me.PeerId)} of {net.Players.Count}) and rode 8 s on the deck while the ship flew {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+							break;
+						}
 						if (_maneuver ? _elapsed - _flightStart > ManeuverSeconds + 3 : world.Ship.Position.Length() > FlightDistance)
 						{
 							if (OnDeck(me))
@@ -207,8 +228,21 @@ public partial class AutoTest : Node
 						}
 						break;
 					}
+					if (_tune && !_tuneSent)
+					{
+						// As if from the F3 menu: a much faster ship, which the host must fly too.
+						_tuneSent = true;
+						world.SetTuning(150f, 2f, 3f);
+					}
+					_topSpeedSeen = Mathf.Max(_topSpeedSeen, world.Ship.Velocity.Length());
+					_engineSeen = Mathf.Max(_engineSeen, world.Ship.GetNode<ThrusterAudio>("ThrusterAudio").Thrust);
 					if (Fly(world, me))
-						Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+					{
+						if (_tune && _topSpeedSeen < 60f)
+							Finish(false, $"tuned top speed to 150 m/s but the ship only reached {_topSpeedSeen:0} m/s");
+						else
+							Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; top speed seen {_topSpeedSeen:0} m/s (tuned to {world.Ship.TopSpeed:0}); engine sound level max {_engineSeen:0.00}; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+					}
 				}
 				break;
 
@@ -272,7 +306,7 @@ public partial class AutoTest : Node
 
 	private static readonly Vector2[] HelmPath =
 	{
-		new(-1.4f, 6.6f), new(-1.4f, 1.6f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
+		new(-1.4f, 6.6f), new(-1.4f, 1.6f), new(0f, 0.5f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
 	};
 	private int _helmLeg;
 
