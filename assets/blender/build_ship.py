@@ -267,6 +267,7 @@ def crates(p, x0, y0, x1, y1, z, seed=1):
 # =====================================================================
 Z1, Z2, Z3 = 5.0, 1.5, -2.0            # deck floor heights (Deck 1 top, Deck 3 bottom)
 ZLB, ZUB = -10.85, 14.05               # lower / upper bridge floors
+COCKPIT_Y0, COCKPIT_Y1, COCKPIT_HW = 2.7, 6.0, 1.5   # upper bridge cockpit: from the bridge's front wall to the window
 STAIR_HOLE = (-1.4, -17.5, 1.4, -12.8)
 SHAFT_HOLE = (-0.9, -10.2, 0.9, -7.8)
 LOW_AFT_HOLE = (-0.7, -4.5, 0.7, -3.1)
@@ -304,6 +305,9 @@ for s, sd in ((-1, "Port"), (1, "Stbd")):
     for i, (ya, yb) in enumerate(((-15.6, -10.6), (-7.2, 0.0))):
         window(f"LowerBridge_{sd}_{i + 1}", 'X', s * 2.2, s, (ya + yb) / 2, yb - ya, -9.9, -9.0, 1.35, 1.05, "Ext_LowerBridgeGondola")
 window("LowerBridge_Front", 'Y', 1.0, 1, 0.0, 2.4, -9.9, -9.0, 2.8, 2.45, "Ext_LowerBridgeGondola")
+# Upper bridge cockpit: a nose alcove ahead of the bridge with a forward window in the sail's nose.
+OPENINGS.append(dict(n='Y', x=0.0, y=COCKPIT_Y0, z0=ZUB, z1=ZUB + 3.15, w=COCKPIT_HW * 2 - 0.2))
+window("UpperBridge_Front", 'Y', COCKPIT_Y1, 1, 0.0, 2.6, ZUB + 0.85, ZUB + 2.75, 0.55, 0.45, "Ext_Sail")
 
 # ---------------- Deck 2 (main deck, the only one reaching the bow) -------------
 room("D2_EngineRoom", D2, -3.5, -58, 3.5, -31, Z2, ceil=True)
@@ -352,6 +356,7 @@ room("LadderShaft_LowerAft", V, -0.8, -4.6, 0.8, -3.0, -8.4, h=6.2, floor=False)
 room("LadderShaft_UpperAft", V, -0.8, -20.6, 0.8, -19.2, 8.5, h=5.35, floor=False)
 room("LowerBridge", C["LowerBridge"], -2.2, -16.5, 2.2, 1.0, ZLB, h=2.45, ceil=True, ceil_holes=[SHAFT_HOLE, LOW_AFT_HOLE])
 room("UpperBridge", C["UpperBridge"], -2.5, -21.2, 2.5, 2.7, ZUB, h=3.15, ceil=True, floor_holes=[SHAFT_HOLE, UP_AFT_HOLE])
+room("UpperBridge_Cockpit", C["UpperBridge"], -COCKPIT_HW, COCKPIT_Y0, COCKPIT_HW, COCKPIT_Y1, ZUB, h=3.15, ceil=True)
 build_doors()
 
 # ---------------- stairs -------------
@@ -593,11 +598,20 @@ p.finish()
 
 # --- Upper bridge: long, narrow take on a starship bridge
 UB = C["UpperBridge"]
-p = Part("UpperBridge_Viewscreen", UB); p.box((-2.0, 2.5, ZUB + 1.0), (2.0, 2.58, ZUB + 2.8)); p.finish()
-p = Part("UpperBridge_Helm_Nav", UB)
+# Screens either side of the cockpit opening, over the navigation stations in the front corners.
+p = Part("UpperBridge_Viewscreen", UB)
 for s in (-1, 1):
-    console(p, s * 1.6, 0.4, s * 0.3, 1.05, ZUB, 0.95)
-    chair(p, s * 0.95, -0.25, ZUB, 'N')
+    xa, xb = sorted((s * 1.6, s * 2.35))
+    p.box((xa, 2.5, ZUB + 1.25), (xb, 2.58, ZUB + 2.55))
+p.finish()
+p = Part("UpperBridge_Nav", UB)
+for s in (-1, 1):
+    console(p, s * 2.4, 1.9, s * 1.65, 2.6, ZUB, 0.95)
+p.finish()
+# The helm: one seat in the cockpit, behind a low console so the pilot sees out of the window.
+p = Part("UpperBridge_Helm", UB)
+chair(p, 0, 3.5, ZUB, 'N')
+console(p, -1.0, 4.5, 1.0, 5.0, ZUB, 0.75)
 p.finish()
 p = Part("UpperBridge_CaptainsChair", UB)
 p.cyl(0, -3.6, 0.9, ZUB, ZUB + 0.15, 8)

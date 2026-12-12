@@ -87,6 +87,9 @@ public partial class MainMenu : Control
 
 	private void OnJoined()
 	{
+		// Joining a game that's already running goes straight into it (Network.LoadGame).
+		if (Network.Instance.InGame)
+			return;
 		GetTree().ChangeSceneToFile("res://scenes/Lobby.tscn");
 	}
 }

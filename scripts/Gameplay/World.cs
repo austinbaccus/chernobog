@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Chernobog.Net;
+using Chernobog.UI;
 using Godot;
 
 namespace Chernobog.Gameplay;
@@ -90,6 +91,7 @@ public partial class World : Node3D
 
 	private Label _status, _prompt, _controls;
 	private Control _pauseMenu;
+	private DebugMenu _debug;
 
 	public Ship Ship => _ship;
 	public AsteroidField Field => _field;
@@ -228,6 +230,11 @@ void sky() {
 		var leave = new Button { Text = "Leave game" };
 		leave.Pressed += () => Network.Instance.EndSession(Multiplayer.IsServer() ? "You stopped hosting." : "");
 		box.AddChild(leave);
+
+		_debug = new DebugMenu { Name = "DebugMenu" };
+		layer.AddChild(_debug);
+		_debug.Init(_ship);
+		_debug.Changed = SetTuning;
 	}
 
 	private void SetCaptured(bool on)
@@ -262,17 +269,12 @@ void sky() {
 		}
 		string pilot = _pilotId == 0 ? "nobody" : net.Players.GetValueOrDefault(_pilotId, "?");
 		_status.Text = $"{net.Players.Count} player(s){ping}\nHelm: {pilot}   ·   Speed {_ship.Velocity.Length():0} m/s";
+		if (!Multiplayer.IsServer() && _snaps.Count > 0
+			&& net.SilenceFrom(1) >= Network.QuietSeconds)
+			_status.Text += $"\nConnection to the host interrupted ({net.SilenceFrom(1):0} s)… waiting";
 
 		var me = CharacterOf(MyId);
 		bool piloting = _pilotId == MyId;
-		// The bridge has no forward window: the pilot flies from a camera behind the ship.
-		if (me?.Camera != null && _ship.PilotCamera.Current != piloting)
-		{
-			if (piloting)
-				_ship.PilotCamera.MakeCurrent();
-			else
-				me.Camera.MakeCurrent();
-		}
 		_prompt.Text = "";
 		if (piloting)
 			_prompt.Text = "Flying the ship   ·   F to leave the helm";
@@ -293,6 +295,8 @@ void sky() {
 		{
 			if (key.Keycode == Key.Escape)
 				SetCaptured(!_captured);
+			else if (key.Keycode == Key.F3)
+				ToggleDebug();
 			else if (key.PhysicalKeycode == Key.F && _captured)
 				RequestUse();
 		}
@@ -313,6 +317,26 @@ void sky() {
 				// Turn the camera now rather than at the next physics tick.
 				CharacterOf(MyId)?.SetLook(_lookYaw, _lookPitch);
 			}
+		}
+	}
+
+	/// <summary>Asks the host to change the ship's flight tuning for everyone (the debug menu does this).</summary>
+	public void SetTuning(float topSpeed, float boost, float turnRate) => RpcId(1, MethodName.RequestTuning, topSpeed, boost, turnRate);
+
+	/// <summary>F3: shows or hides the debug menu, freeing the mouse to use it.</summary>
+	private void ToggleDebug()
+	{
+		_debug.Visible = !_debug.Visible;
+		if (_debug.Visible)
+		{
+			_debug.Refresh();
+			_captured = false;
+			_pauseMenu.Visible = false;
+			Input.MouseMode = Input.MouseModeEnum.Visible;
+		}
+		else if (DisplayServer.GetName() != "headless")
+		{
+			SetCaptured(true);
 		}
 	}
 
@@ -502,12 +526,13 @@ void sky() {
 
 	private void HoldAtHelm(PlayerCharacter c)
 	{
+		// The pilot looks straight ahead out of the cockpit window; the mouse steers the ship instead.
 		c.Respawn(Ship.HelmSeat);
-		c.SetLook(0f, -0.05f);
+		c.SetLook(0f, 0f);
 		if (c.PeerId == MyId)
 		{
 			_lookYaw = 0f;
-			_lookPitch = -0.05f;
+			_lookPitch = 0f;
 		}
 	}
 
@@ -530,19 +555,20 @@ void sky() {
 			if (_pilotId == id)
 				_pilotId = 0;
 		}
-		var ids = players.Keys.OrderBy(id => id).ToList();
-		for (int i = 0; i < ids.Count; i++)
+		foreach (var id in players.Keys.OrderBy(id => id))
 		{
-			long id = ids[i];
 			if (_characters.ContainsKey(id))
 				continue;
+			// The host's slot numbers keep colours and spawn points the same on
+			// every machine, also for someone joining a game in progress.
+			int slot = Network.Instance.SlotOf(id);
 			var c = new PlayerCharacter
 			{
 				Name = id.ToString(),
 				PeerId = id,
 				PlayerName = players[id],
-				Tint = Tints[i % Tints.Length],
-				SpawnPoint = Ship.SpawnPoint(i),
+				Tint = Tints[slot % Tints.Length],
+				SpawnPoint = Ship.SpawnPoint(slot),
 			};
 			c.VisualParent = _ship.Players;
 			_characters[id] = c;
@@ -567,6 +593,21 @@ void sky() {
 		long id = Multiplayer.GetRemoteSenderId();
 		_readyPeers.Add(id);
 		RpcId(id, MethodName.SetupField, _field.Seed, _field.Time);
+		RpcId(id, MethodName.ApplyTuning, _ship.TopSpeed, _ship.BoostFactor, _ship.MaxTurnRate);
+	}
+
+	/// <summary>Debug menu: anyone may ask the host to change the ship's flight tuning; the host tells everyone.</summary>
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RequestTuning(float topSpeed, float boost, float turnRate)
+	{
+		if (!Multiplayer.IsServer())
+			return;
+		topSpeed = Mathf.Clamp(topSpeed, 1f, 1000f);
+		boost = Mathf.Clamp(boost, 1f, 20f);
+		turnRate = Mathf.Clamp(turnRate, 0.1f, 20f);
+		ApplyTuning(topSpeed, boost, turnRate);
+		foreach (long peer in _readyPeers)
+			RpcId(peer, MethodName.ApplyTuning, topSpeed, boost, turnRate);
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
@@ -574,6 +615,7 @@ void sky() {
 	{
 		if (!Multiplayer.IsServer())
 			return;
+		Network.Instance.Heard(Multiplayer.GetRemoteSenderId());
 		var c = CharacterOf(Multiplayer.GetRemoteSenderId());
 		if (c == null)
 			return;
@@ -643,6 +685,15 @@ void sky() {
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void ApplyTuning(float topSpeed, float boost, float turnRate)
+	{
+		_ship.TopSpeed = topSpeed;
+		_ship.BoostFactor = boost;
+		_ship.MaxTurnRate = turnRate;
+		_debug.Refresh();
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void SetupField(int seed, double time)
 	{
 		_field.Build(seed);
@@ -653,6 +704,7 @@ void sky() {
 	private void Snapshot(int tick, Vector3 shipPos, Quaternion shipRot, Vector3 shipVel, Vector3 shipTurn,
 		long pilot, int pilotAck, double fieldTime, Godot.Collections.Array bodies)
 	{
+		Network.Instance.Heard(1);
 		bool wasPilot = _pilotId == MyId;
 		if (wasPilot && pilot != MyId)
 		{
