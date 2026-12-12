@@ -4,23 +4,86 @@ using Godot;
 namespace Chernobog.Gameplay;
 
 /// <summary>
-/// The ship: a flat deck players walk on, with a helm at the front. Players
-/// are drawn as children of the ship, in its local space, so they ride along
-/// wherever it flies, and "down" on the deck is always the ship's down. (They
-/// walk on a still copy of the deck; see World.DeckSpace.) The host flies it from the pilot's input. A client at the helm
-/// flies its own copy too (prediction) and is corrected by the host; other
-/// clients replay the host's snapshots a moment behind, smoothly.
+/// The ship: a 175 m submarine-shaped hull with three decks and two bridges,
+/// modelled in Blender (assets/blender) and loaded from ship.glb. Players are
+/// drawn as children of the ship, in its local space, so they ride along
+/// wherever it flies, and "down" aboard is always the ship's down. (They walk
+/// on a still copy of the interior; see World.DeckSpace.) The host flies it
+/// from the pilot's input. A client at the helm flies its own copy too
+/// (prediction) and is corrected by the host; other clients replay the host's
+/// snapshots a moment behind, smoothly.
 /// </summary>
 public partial class Ship : AnimatableBody3D
 {
-	public static readonly Vector3 DeckSize = new(8f, 1f, 16f);
-	public const float DeckTop = 0.5f;
-	/// <summary>Where the pilot's feet go, in ship space. The ship flies toward -Z.</summary>
-	public static readonly Vector3 HelmSeat = new(0f, DeckTop, -6f);
+	public const string ModelPath = "res://assets/models/ship/ship.glb";
+
+	// Places aboard, in ship space (the ship flies toward -Z, +Y is up).
+	// They mirror assets/blender/build_ship.py, where Blender's (x, y, z) is (x, z, -y) here.
+	/// <summary>Floor of the upper bridge, in the tower.</summary>
+	public const float BridgeFloor = 14.05f;
+	/// <summary>Where the pilot's feet go: the port helm chair on the upper bridge.</summary>
+	public static readonly Vector3 HelmSeat = new(-0.95f, BridgeFloor, 0.25f);
 	/// <summary>Where the pilot stands after leaving the helm.</summary>
-	public static readonly Vector3 HelmExit = new(0f, DeckTop, -4.5f);
-	/// <summary>How close (on the deck) a player must be to take the helm.</summary>
+	public static readonly Vector3 HelmExit = new(0f, BridgeFloor, 1.3f);
+	/// <summary>How close (on the floor) a player must be to take the helm.</summary>
 	public const float HelmReach = 2.2f;
+
+	/// <summary>Players start on the upper bridge, in two rows behind the tactical console.</summary>
+	public static Vector3 SpawnPoint(int index) =>
+		new((index % 4 - 1.5f) * 0.9f, BridgeFloor, 6.6f + (index / 4 % 2) * 0.7f);
+
+	public static bool OnUpperBridge(Vector3 p) =>
+		p.Y > BridgeFloor - 0.3f && p.Y < BridgeFloor + 0.7f && Mathf.Abs(p.X) < 2.5f && p.Z > -2.7f && p.Z < 21.2f;
+
+	/// <summary>
+	/// Every ladder, as the places you stand at each level, bottom to top.
+	/// Using a ladder moves you from one of these to the next.
+	/// </summary>
+	public static readonly Vector3[][] Ladders =
+	{
+		// Main shaft: lower bridge, Deck 3, Deck 2, Deck 1, upper bridge.
+		new Vector3[] { new(0, -10.85f, 9.2f), new(0, -2f, 9.2f), new(0, 1.5f, 9.2f), new(0, 5f, 9.2f), new(0, BridgeFloor, 9.2f) },
+		// Lower bridge to the torpedo magazine on Deck 3.
+		new Vector3[] { new(0, -10.85f, 3.65f), new(0, -2f, 3.65f) },
+		// Reactor gallery (Deck 1) to the back of the upper bridge.
+		new Vector3[] { new(0, 5f, 19.7f), new(0, BridgeFloor + 0.3f, 19.7f) },
+		// Reactor room floor (Deck 2) to its gallery.
+		new Vector3[] { new(4.5f, 1.5f, 21.8f), new(4.5f, 5f, 20.3f) },
+		// Torpedo bay: floor, Deck 3 gantry, Deck 1 catwalk.
+		new Vector3[] { new(1.3f, -7.3f, -13.4f), new(0.45f, -2f, -13.4f), new(0.2f, 5f, -13.4f) },
+		// Forward hall (Deck 2) to the forward landing (Deck 1).
+		new Vector3[] { new(0, 1.5f, -61.3f), new(0, 5f, -60.2f) },
+	};
+	/// <summary>How close (on the floor) a player must be to a ladder to use it.</summary>
+	public const float LadderReach = 1.1f;
+
+	/// <summary>
+	/// The ladder a player standing at <paramref name="at"/> can use, and
+	/// where it takes them. With a way both up and down, looking up climbs.
+	/// </summary>
+	public static bool LadderFrom(Vector3 at, float pitch, out Vector3 to, out bool up, out bool bothWays)
+	{
+		to = default;
+		up = false;
+		bothWays = false;
+		float best = LadderReach;
+		foreach (var stops in Ladders)
+		{
+			for (int i = 0; i < stops.Length; i++)
+			{
+				var d = at - stops[i];
+				float flat = new Vector2(d.X, d.Z).Length();
+				if (flat >= best || Mathf.Abs(d.Y) > 0.8f)
+					continue;
+				best = flat;
+				bool canUp = i < stops.Length - 1, canDown = i > 0;
+				bothWays = canUp && canDown;
+				up = canUp && (!canDown || pitch >= 0f);
+				to = stops[up ? i + 1 : i - 1];
+			}
+		}
+		return best < LadderReach;
+	}
 
 	public const float Acceleration = 22f;
 	public const float BoostFactor = 3f;
@@ -29,9 +92,16 @@ public partial class Ship : AnimatableBody3D
 	public const float RollRate = 1.2f;
 
 	public const uint Layer = 1; // physics layer value of the ship's hull
+	/// <summary>
+	/// Render layer of everything inside the ship. The room lights only light
+	/// this layer, so they don't shine through the hull onto its outside.
+	/// </summary>
+	public const uint InteriorRenderLayer = 2;
 
 	/// <summary>Players' visuals are added here.</summary>
 	public Node3D Players { get; private set; }
+	/// <summary>Looks at the ship from behind and above; the pilot flies with it (the bridge has no forward window).</summary>
+	public Camera3D PilotCamera { get; private set; }
 
 	/// <summary>Current velocity (as simulated, or as last reported by the host).</summary>
 	public Vector3 Velocity { get; private set; }
@@ -40,65 +110,162 @@ public partial class Ship : AnimatableBody3D
 	/// <summary>How many times this copy of the ship has hit an asteroid.</summary>
 	public int Bumps { get; private set; }
 
+	// Everything you can stand on or bump into inside, in ship space.
+	private readonly List<(Shape3D Shape, Transform3D At)> _interior = new();
+
 	public override void _Ready()
 	{
 		SyncToPhysics = false;
 		CollisionLayer = Layer;
 		CollisionMask = AsteroidField.Layer;
-		BuildHull();
+		BuildModel();
 		Players = new Node3D { Name = "Players" };
 		AddChild(Players);
+		PilotCamera = new Camera3D { Name = "PilotCamera", Position = new Vector3(0, 46, 150), Near = 0.5f, Far = 4000f, Fov = 70f };
+		AddChild(PilotCamera);
+		PilotCamera.LookAtFromPosition(PilotCamera.Position, new Vector3(0, 4, -60), Vector3.Up);
 	}
 
-	private void BuildHull()
+	private void BuildModel()
 	{
-		var deck = new StandardMaterial3D { AlbedoColor = new Color(0.55f, 0.57f, 0.6f), Roughness = 0.8f };
-		var trim = new StandardMaterial3D { AlbedoColor = new Color(0.95f, 0.6f, 0.15f) };
-		var dark = new StandardMaterial3D { AlbedoColor = new Color(0.18f, 0.19f, 0.22f) };
-		var glow = new StandardMaterial3D
+		var model = GD.Load<PackedScene>(ModelPath).Instantiate<Node3D>();
+		model.Name = "Model";
+
+		// The model comes with a collider for every floor, wall, stair and
+		// prop. Players walk on a still copy of those (MakeDeckCopy), so take
+		// them off the ship that flies.
+		var bodies = new List<StaticBody3D>();
+		CollectInterior(model, model.Transform, bodies);
+		foreach (var body in bodies)
 		{
-			AlbedoColor = new Color(0.3f, 0.8f, 1f),
-			EmissionEnabled = true,
-			Emission = new Color(0.3f, 0.8f, 1f),
-			EmissionEnergyMultiplier = 2f,
-		};
+			body.GetParent().RemoveChild(body);
+			body.Free();
+		}
+		AddChild(model);
+		Dress(model);
 
-		// Deck: the one surface players stand on.
-		AddBox(DeckSize, Vector3.Zero, deck, collide: true);
-		// Stripes down the edges and an arrow at the bow so you can tell which way is forward.
-		AddBox(new Vector3(0.2f, 0.02f, DeckSize.Z), new Vector3(-DeckSize.X / 2 + 0.3f, DeckTop + 0.01f, 0), trim);
-		AddBox(new Vector3(0.2f, 0.02f, DeckSize.Z), new Vector3(DeckSize.X / 2 - 0.3f, DeckTop + 0.01f, 0), trim);
-		AddBox(new Vector3(DeckSize.X * 0.8f, 0.4f, 0.6f), new Vector3(0, -0.2f, DeckSize.Z / 2), dark); // engine block
-		AddBox(new Vector3(DeckSize.X * 0.6f, 0.15f, 0.2f), new Vector3(0, -0.2f, DeckSize.Z / 2 + 0.31f), glow);
-
-		// Helm: a console you can't walk through, and a seat with no collision.
-		AddBox(new Vector3(2.4f, 0.8f, 0.6f), new Vector3(0, DeckTop + 0.4f, -7.3f), dark, collide: true);
-		AddBox(new Vector3(2.0f, 0.05f, 0.4f), new Vector3(0, DeckTop + 0.82f, -7.25f), glow);
-		AddBox(new Vector3(0.9f, 0.45f, 0.9f), new Vector3(0, DeckTop + 0.225f, HelmSeat.Z + 0.1f), trim);
-		AddBox(new Vector3(0.9f, 0.9f, 0.15f), new Vector3(0, DeckTop + 0.9f, HelmSeat.Z + 0.5f), trim);
-	}
-
-	private readonly List<(Vector3 Size, Vector3 At)> _solidBoxes = new();
-
-	private void AddBox(Vector3 size, Vector3 at, Material material, bool collide = false)
-	{
-		AddChild(new MeshInstance3D { Mesh = new BoxMesh { Size = size }, Position = at, MaterialOverride = material });
-		if (collide)
+		// What asteroids hit: the outer shell, as three convex pieces.
+		foreach (var part in new[] { "Ext_Hull", "Ext_Sail", "Ext_LowerBridgeGondola" })
 		{
-			AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Position = at });
-			_solidBoxes.Add((size, at));
+			if (model.FindChild(part, true, false) is not MeshInstance3D shell)
+				continue;
+			AddChild(new CollisionShape3D
+			{
+				Name = part + "_Collision",
+				Shape = shell.Mesh.CreateConvexShape(true, true),
+				Transform = model.Transform * RelativeTo(shell, model),
+			});
 		}
 	}
 
+	private void CollectInterior(Node node, Transform3D toShip, List<StaticBody3D> bodies)
+	{
+		foreach (var child in node.GetChildren())
+		{
+			var at = child is Node3D n ? toShip * n.Transform : toShip;
+			if (child is StaticBody3D body)
+				bodies.Add(body);
+			if (child is CollisionShape3D { Shape: not null } shape && node is StaticBody3D)
+				_interior.Add((shape.Shape, at));
+			CollectInterior(child, at, bodies);
+		}
+	}
+
+	private static Transform3D RelativeTo(Node3D node, Node3D ancestor)
+	{
+		var t = Transform3D.Identity;
+		for (Node n = node; n != ancestor && n != null; n = n.GetParent())
+			if (n is Node3D n3)
+				t = n3.Transform * t;
+		return t;
+	}
+
 	/// <summary>
-	/// A still copy of the parts you can stand on or bump into, for players
-	/// to walk on in the deck's own physics space.
+	/// The model has no materials or lights of its own yet: give the parts
+	/// plain colours so rooms read, and hang a light in every room.
+	/// </summary>
+	private void Dress(Node3D model)
+	{
+		var shell = new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.33f, 0.37f), Roughness = 0.65f, Metallic = 0.3f };
+		var floor = new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.32f, 0.35f), Roughness = 0.85f };
+		var wall = new StandardMaterial3D { AlbedoColor = new Color(0.66f, 0.68f, 0.7f), Roughness = 0.9f };
+		var frame = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.55f, 0.15f), Roughness = 0.7f };
+		var prop = new StandardMaterial3D { AlbedoColor = new Color(0.42f, 0.47f, 0.55f), Roughness = 0.7f };
+		var rung = new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.8f, 0.2f), Roughness = 0.6f };
+
+		foreach (var node in model.FindChildren("*", "MeshInstance3D", true, false))
+		{
+			var mesh = (MeshInstance3D)node;
+			if (mesh.Mesh == null)
+				continue;
+			string name = mesh.Name;
+			bool outside = HasAncestor(mesh, "Ship_Exterior", model);
+			if (!outside)
+				mesh.Layers |= InteriorRenderLayer;
+			if (mesh.Mesh.SurfaceGetMaterial(0) is BaseMaterial3D { Transparency: not BaseMaterial3D.TransparencyEnum.Disabled })
+				continue; // glass keeps the material it was exported with
+			bool isDoor = HasAncestor(mesh, "Ship_Doors", model);
+			if (isDoor && name.Contains("_Leaf"))
+			{
+				// Doors don't open yet and have no collision: leave the doorways open.
+				mesh.Visible = false;
+				continue;
+			}
+			mesh.MaterialOverride =
+				outside ? shell
+				: isDoor ? frame
+				: name.StartsWith("Ladder_") ? rung
+				: name.EndsWith("_Floor") || name.StartsWith("Stairs_") ? floor
+				: name.EndsWith("_Walls") || name.EndsWith("_Ceiling") || name.EndsWith("_Frame") ? wall
+				: prop;
+
+			if (!name.EndsWith("_Floor"))
+				continue;
+			// A row of lights down the long side of the room, one every 9 m or so.
+			var box = RelativeTo(mesh, model) * mesh.GetAabb();
+			bool alongZ = box.Size.Z >= box.Size.X;
+			float length = alongZ ? box.Size.Z : box.Size.X, width = alongZ ? box.Size.X : box.Size.Z;
+			int count = Mathf.Max(1, Mathf.CeilToInt(length / 9f));
+			// Tall rooms (the torpedo bay, the reactor room) get another row every 5 m up.
+			float height = 3.3f;
+			if (model.FindChild(name[..^"_Floor".Length] + "_Walls", true, false) is MeshInstance3D walls)
+				height = (RelativeTo(walls, model) * walls.GetAabb()).End.Y - box.End.Y;
+			for (float up = 2.5f; up < Mathf.Max(height - 0.5f, 2.6f); up += 5f)
+			{
+				for (int i = 0; i < count; i++)
+				{
+					float along = (i + 0.5f) / count * length;
+					var at = box.Position + (alongZ ? new Vector3(box.Size.X / 2, 0, along) : new Vector3(along, 0, box.Size.Z / 2));
+					model.AddChild(new OmniLight3D
+					{
+						Position = new Vector3(at.X, box.End.Y + up, at.Z),
+						OmniRange = Mathf.Clamp(Mathf.Max(width, length / count) * 0.9f, 5f, 12f),
+						LightEnergy = 0.9f,
+						LightColor = new Color(1f, 0.96f, 0.88f),
+						LightCullMask = InteriorRenderLayer,
+					});
+				}
+			}
+		}
+	}
+
+	private static bool HasAncestor(Node node, string name, Node stopAt)
+	{
+		for (var n = node.GetParent(); n != null && n != stopAt; n = n.GetParent())
+			if (n.Name == name)
+				return true;
+		return false;
+	}
+
+	/// <summary>
+	/// A still copy of everything you can stand on or bump into aboard, for
+	/// players to walk on in the deck's own physics space.
 	/// </summary>
 	public StaticBody3D MakeDeckCopy()
 	{
 		var body = new StaticBody3D { Name = "Deck", CollisionLayer = Layer, CollisionMask = 0 };
-		foreach (var (size, at) in _solidBoxes)
-			body.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size }, Position = at });
+		foreach (var (shape, at) in _interior)
+			body.AddChild(new CollisionShape3D { Shape = shape, Transform = at });
 		return body;
 	}
 

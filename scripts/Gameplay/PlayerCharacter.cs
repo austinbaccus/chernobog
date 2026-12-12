@@ -87,6 +87,7 @@ public partial class PlayerCharacter : CharacterBody3D
 			Position = new Vector3(0, Height / 2, 0),
 			MaterialOverride = new StandardMaterial3D { AlbedoColor = Tint },
 			Visible = !_isOwn,
+			Layers = 1 | Ship.InteriorRenderLayer, // lit by the room lights
 		};
 		_visual.AddChild(body);
 		_head = new Node3D { Position = new Vector3(0, EyeHeight, 0) };
@@ -98,6 +99,7 @@ public partial class PlayerCharacter : CharacterBody3D
 			Position = new Vector3(0, 0, -Radius + 0.05f),
 			MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.1f, 0.1f, 0.12f), Metallic = 0.6f },
 			Visible = !_isOwn,
+			Layers = 1 | Ship.InteriorRenderLayer,
 		});
 		if (!_isOwn)
 		{
@@ -145,7 +147,7 @@ public partial class PlayerCharacter : CharacterBody3D
 		MoveAndSlide();
 		LocalVelocity = Velocity;
 
-		// Fell off the deck: back to the spawn point.
+		// Fell out of the ship: back to the spawn point.
 		if (Position.Y < -30f || Position.Length() > 200f)
 			Respawn(SpawnPoint);
 	}

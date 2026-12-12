@@ -11,8 +11,10 @@ namespace Chernobog.Net;
 ///   Godot --headless -- --autotest=join
 ///   Godot --headless -- --autotest=reject --fake-version=0.0.0
 /// The joining player walks to the helm, takes it and flies the ship; the
-/// host checks its own body stayed on the moving deck. With more joiners,
+/// host checks its own body stayed on the moving ship's bridge. With more joiners,
 /// the ones who don't get the helm check they rode along.
+/// With --ladder on both, the joining player instead climbs down the main
+/// ladder and walks out onto Deck 1, and the host checks it saw that.
 /// Add --screenshot=/abs/path.png [--shot-at=seconds] to save the window
 /// (not with --headless); --autotest=menu only takes the screenshot, and
 /// --stay keeps the process running after its check.
@@ -35,6 +37,7 @@ public partial class AutoTest : Node
 	private bool _stay;
 	private bool _hostFlies;
 	private bool _maneuver;
+	private bool _ladder;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
 	private const double ManeuverSeconds = 12;
@@ -62,6 +65,8 @@ public partial class AutoTest : Node
 				_hostFlies = true;
 			else if (arg == "--maneuver")
 				_maneuver = true;
+			else if (arg == "--ladder")
+				_ladder = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
@@ -114,6 +119,13 @@ public partial class AutoTest : Node
 				}
 				if (scene is World hostWorld && hostWorld.Field.Built && hostWorld.CharacterOf(1) is { } mine)
 				{
+					if (_ladder)
+					{
+						var climber = net.Players.Keys.Where(id => id != 1).Select(hostWorld.CharacterOf).FirstOrDefault(c => c != null);
+						if (climber != null && OutOnDeck1(climber.Position))
+							Finish(OnDeck(mine), $"saw the client climb down to Deck 1 (at {climber.Position}); host at {mine.Position}");
+						break;
+					}
 					if (_hostFlies)
 					{
 						if (Fly(hostWorld, mine))
@@ -148,13 +160,31 @@ public partial class AutoTest : Node
 						Finish(false, $"spawn data missing (host='{host?.PlayerName}')");
 						break;
 					}
+					if (_ladder)
+					{
+						// Walk onto the hatch at the top of the main ladder, use it, then walk out of the shaft on Deck 1.
+						world.BotControl = true;
+						var top = Ship.Ladders[0][^1];
+						var here = new Vector2(me.Position.X, me.Position.Z);
+						bool below = me.Position.Y < top.Y - 1f;
+						var goal = below ? new Vector2(0f, 6.2f) : new Vector2(top.X, top.Z);
+						world.BotMove = (goal - here).LimitLength(1f);
+						if (!below && here.DistanceTo(goal) < 0.4f && !_moveSent)
+						{
+							_moveSent = true;
+							world.RequestUse();
+						}
+						if (OutOnDeck1(me.Position))
+							Finish(true, $"climbed down the main ladder and walked out onto Deck 1 (at {me.Position}); own corrections={me.Corrections}");
+						break;
+					}
 					Measure(world, me, delta);
 					if (_hostFlies || (world.PilotId != 0 && world.PilotId != me.PeerId))
 					{
 						// Someone else flies: ride along, walking about the deck, and stay on it.
 						world.BotControl = true;
 						float t = (float)_elapsed * 0.8f;
-						var goal = new Vector2(2.5f * Mathf.Cos(t), 2f + 2.5f * Mathf.Sin(t)); // a loop around the middle of the deck
+						var goal = new Vector2(0.9f * Mathf.Cos(t), 6.9f + 0.4f * Mathf.Sin(t)); // a loop in the open middle of the bridge
 						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
 						if (_flightStart < 0)
 							_flightStart = _elapsed;
@@ -187,14 +217,18 @@ public partial class AutoTest : Node
 		world.BotControl = true;
 		if (world.PilotId != me.PeerId)
 		{
-			var d = Ship.HelmSeat - me.Position;
-			var flat = new Vector2(d.X, d.Z);
-			bool near = flat.Length() < 1.2f;
-			world.BotMove = near ? Vector2.Zero : flat.Normalized(); // we face forward, so this is a walk toward the helm
+			// Across to the port walkway, forward along it past the captain's
+			// chair, then in to the helm. We face forward, so a move is a direction in ship space.
+			var here = new Vector2(me.Position.X, me.Position.Z);
+			if (_helmLeg < HelmPath.Length - 1 && here.DistanceTo(HelmPath[_helmLeg]) < 0.3f)
+				_helmLeg++;
+			var flat = HelmPath[_helmLeg] - here;
+			bool near = _helmLeg == HelmPath.Length - 1 && flat.Length() < 1.2f;
+			world.BotMove = near ? Vector2.Zero : flat.Normalized();
 			if (near && !_moveSent)
 			{
 				_moveSent = true;
-				world.RequestHelmToggle();
+				world.RequestUse();
 			}
 			return false;
 		}
@@ -226,11 +260,17 @@ public partial class AutoTest : Node
 		return t > ManeuverSeconds;
 	}
 
-	private static bool OnDeck(PlayerCharacter c)
+	private static readonly Vector2[] HelmPath =
 	{
-		var p = c.Position;
-		return Mathf.Abs(p.Y - Ship.DeckTop) < 0.3f && Mathf.Abs(p.X) < 4f && Mathf.Abs(p.Z) < 8f;
-	}
+		new(-1.4f, 6.6f), new(-1.4f, 1.6f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
+	};
+	private int _helmLeg;
+
+	/// <summary>On Deck 1, forward of the main ladder shaft's door.</summary>
+	private static bool OutOnDeck1(Vector3 p) => Mathf.Abs(p.Y - 5f) < 0.2f && p.Z < 6.8f && p.Z > 5.6f && Mathf.Abs(p.X) < 1.5f;
+
+	/// <summary>Still standing where everyone starts, on the upper bridge.</summary>
+	private static bool OnDeck(PlayerCharacter c) => Ship.OnUpperBridge(c.Position);
 
 	/// <summary>
 	/// Client: how evenly the ship moves on screen. Each frame's step should

@@ -7,7 +7,7 @@ namespace Chernobog.Gameplay;
 
 /// <summary>
 /// The game map: one ship, one asteroid field, and a first-person body per
-/// player standing on the ship's deck.
+/// player walking around inside the ship.
 ///
 /// Networking (the host is the authority on everything):
 ///  - Every physics tick each client sends its input to the host. The host
@@ -17,6 +17,8 @@ namespace Chernobog.Gameplay;
 ///    host's snapshot, smoothed.
 ///  - The asteroid field is built from a seed the host sends once.
 ///  - One player at a time can take the helm and fly the ship.
+///  - F uses what you stand next to: the helm, or a ladder (the host moves
+///    you to the ladder's next level).
 /// </summary>
 public partial class World : Node3D
 {
@@ -107,8 +109,8 @@ public partial class World : Node3D
 		BuildEnvironment();
 		_ship = new Ship { Name = "Ship" };
 		AddChild(_ship);
-		// Players walk on a copy of the deck in a physics world of its own that
-		// never moves. Walking then comes out the same on every machine however
+		// Players walk on a copy of the ship's interior in a physics world of its
+		// own that never moves. Walking then comes out the same on every machine however
 		// the ship is flying (moving the real deck under them made the host and
 		// the client disagree whenever the ship turned or changed speed).
 		_deckSpace = new SubViewport
@@ -263,14 +265,24 @@ void sky() {
 
 		var me = CharacterOf(MyId);
 		bool piloting = _pilotId == MyId;
+		// The bridge has no forward window: the pilot flies from a camera behind the ship.
+		if (me?.Camera != null && _ship.PilotCamera.Current != piloting)
+		{
+			if (piloting)
+				_ship.PilotCamera.MakeCurrent();
+			else
+				me.Camera.MakeCurrent();
+		}
 		_prompt.Text = "";
 		if (piloting)
 			_prompt.Text = "Flying the ship   ·   F to leave the helm";
 		else if (me != null && NearHelm(me))
 			_prompt.Text = _pilotId == 0 ? "F to take the helm" : $"{pilot} is flying";
+		else if (me != null && Ship.LadderFrom(me.Position, me.Pitch, out _, out bool up, out bool bothWays))
+			_prompt.Text = (up ? "F to climb up" : "F to climb down") + (bothWays ? "   ·   look up or down to choose" : "");
 		_controls.Text = piloting
 			? "Mouse steer   ·   W/S forward/back   ·   A/D strafe   ·   Space/Ctrl up/down   ·   Q/E roll   ·   Shift boost   ·   Esc menu"
-			: "WASD move   ·   Mouse look   ·   Space jump   ·   Shift run   ·   Esc menu";
+			: "WASD move   ·   Mouse look   ·   Space jump   ·   Shift run   ·   F use helm or ladder   ·   Esc menu";
 	}
 
 	// --- Local input ----------------------------------------------------------------------
@@ -282,7 +294,7 @@ void sky() {
 			if (key.Keycode == Key.Escape)
 				SetCaptured(!_captured);
 			else if (key.PhysicalKeycode == Key.F && _captured)
-				RequestHelmToggle();
+				RequestUse();
 		}
 		else if (e is InputEventMouseButton { Pressed: true } && !_captured && DisplayServer.GetName() != "headless")
 		{
@@ -304,7 +316,8 @@ void sky() {
 		}
 	}
 
-	public void RequestHelmToggle() => RpcId(1, MethodName.RequestHelm);
+	/// <summary>Asks the host to use what we stand next to: the helm (take it or leave it) or a ladder.</summary>
+	public void RequestUse() => RpcId(1, MethodName.Use);
 
 	private static float Key01(Key k) => Input.IsPhysicalKeyPressed(k) ? 1f : 0f;
 
@@ -529,7 +542,7 @@ void sky() {
 				PeerId = id,
 				PlayerName = players[id],
 				Tint = Tints[i % Tints.Length],
-				SpawnPoint = new Vector3((i % 4 - 1.5f) * 1.5f, Ship.DeckTop, 2f + (i / 4) * 2f),
+				SpawnPoint = Ship.SpawnPoint(i),
 			};
 			c.VisualParent = _ship.Players;
 			_characters[id] = c;
@@ -578,7 +591,7 @@ void sky() {
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = true, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	private void RequestHelm()
+	private void Use()
 	{
 		if (!Multiplayer.IsServer())
 			return;
@@ -601,6 +614,10 @@ void sky() {
 			_pilotPrimed = false;
 			_pilotAck = 0;
 			HoldAtHelm(c);
+		}
+		else if (Ship.LadderFrom(c.Position, c.Pitch, out var to, out _, out _))
+		{
+			c.Respawn(to);
 		}
 	}
 

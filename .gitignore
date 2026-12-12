@@ -4,3 +4,11 @@
 
 # Local and CI export output
 /build/
+
+# Valve's Half-Life textures: local stand-ins only, never commit or ship from CI
+*.wad
+*.WAD
+/assets/textures/hl1/
+
+# Blender backup saves
+*.blend1
