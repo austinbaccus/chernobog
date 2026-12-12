@@ -14,7 +14,7 @@ public partial class Network : Node
 {
 	public const int DefaultPort = 7777;
 	public const int MaxPlayers = 8;
-	public const string SandboxScene = "res://scenes/Sandbox.tscn";
+	public const string GameScene = "res://scenes/World.tscn";
 	public const string MainMenuScene = "res://scenes/MainMenu.tscn";
 	private const double JoinTimeoutSeconds = 10.0;
 
@@ -254,7 +254,7 @@ public partial class Network : Node
 	private void LoadGame()
 	{
 		InGame = true;
-		GetTree().ChangeSceneToFile(SandboxScene);
+		GetTree().ChangeSceneToFile(GameScene);
 	}
 
 	private void BroadcastPlayers()

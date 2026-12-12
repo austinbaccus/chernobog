@@ -1,14 +1,18 @@
 using System.Linq;
+using Chernobog.Gameplay;
 using Godot;
 
 namespace Chernobog.Net;
 
 /// <summary>
-/// Scripted end-to-end check of hosting, joining and syncing, run as
+/// Scripted end-to-end check of hosting, joining and playing, run as
 /// separate processes on one machine:
 ///   Godot --headless -- --autotest=host --expect=2
 ///   Godot --headless -- --autotest=join
 ///   Godot --headless -- --autotest=reject --fake-version=0.0.0
+/// The joining player walks to the helm, takes it and flies the ship; the
+/// host checks its own body stayed on the moving deck. With more joiners,
+/// the ones who don't get the helm check they rode along.
 /// Add --screenshot=/abs/path.png [--shot-at=seconds] to save the window
 /// (not with --headless); --autotest=menu only takes the screenshot, and
 /// --stay keeps the process running after its check.
@@ -19,7 +23,6 @@ public partial class AutoTest : Node
 	public string Role = "";
 
 	private const double TimeoutSeconds = 40.0;
-	private static readonly Vector3 ClientTarget = new(10, 0, 6);
 
 	private int _expect = 2;
 	private string _address = "127.0.0.1";
@@ -89,34 +92,61 @@ public partial class AutoTest : Node
 					_started = true;
 					net.StartGame();
 				}
-				if (scene is Sandbox.Sandbox hostMap)
+				if (scene is World hostWorld && hostWorld.Field.Built)
 				{
-					long client = net.Players.Keys.FirstOrDefault(id => id != 1);
-					var cube = client == 0 ? null : hostMap.CubeOf(client);
-					if (cube != null && cube.Position.DistanceTo(ClientTarget) < 0.1f)
-						Finish(true, $"client cube reached target; players={net.Players.Count}");
+					var mine = hostWorld.CharacterOf(1);
+					if (mine == null || hostWorld.PilotId == 0 || hostWorld.PilotId == 1)
+						break;
+					if (hostWorld.Ship.Position.Length() < 15f)
+						break;
+					// The ship flew off with us aboard: we should still be standing on the deck.
+					var p = mine.Position;
+					bool onDeck = Mathf.Abs(p.Y - Ship.DeckTop) < 0.3f && Mathf.Abs(p.X) < 4f && Mathf.Abs(p.Z) < 8f;
+					if (!onDeck)
+						Finish(false, $"host fell off the moving deck (at {p})");
+					else
+						Finish(true, $"client flew the ship {hostWorld.Ship.Position.Length():0} m with the host aboard; players={net.Players.Count}; field={hostWorld.Field.Checksum:F3}");
 				}
 				break;
 
 			case "join":
-				if (scene is Sandbox.Sandbox map)
+				if (scene is World world && world.Field.Built)
 				{
-					var mine = map.CubeOf(Multiplayer.GetUniqueId());
-					if (mine == null || map.CubeCount < _expect)
+					var me = world.CharacterOf(Multiplayer.GetUniqueId());
+					var host = world.CharacterOf(1);
+					if (me == null || world.CharacterCount < _expect)
 						break;
-					if (!_moveSent)
+					if (host == null || host.PlayerName != "Host")
 					{
-						_moveSent = true;
-						map.MoveMyCube(ClientTarget);
-					}
-					var host = map.CubeOf(1);
-					if (host == null || host.PlayerName != "Host" || mine.PlayerName != "Client")
-					{
-						Finish(false, $"spawn data missing (host='{host?.PlayerName}', mine='{mine.PlayerName}')");
+						Finish(false, $"spawn data missing (host='{host?.PlayerName}')");
 						break;
 					}
-					if (mine.Position.DistanceTo(ClientTarget) < 0.1f)
-						Finish(true, "own cube moved by host and synced back");
+					world.BotControl = true;
+					if (world.PilotId != 0 && world.PilotId != me.PeerId)
+					{
+						// Someone else got to the helm first: ride along and stay on the deck.
+						world.BotMove = Vector2.Zero;
+						var p = me.Position;
+						if (world.Ship.Position.Length() > 15f && Mathf.Abs(p.Y - Ship.DeckTop) < 0.3f)
+							Finish(true, $"rode the ship {world.Ship.Position.Length():0} m on the deck; field={world.Field.Checksum:F3}");
+						break;
+					}
+					if (world.PilotId != me.PeerId)
+					{
+						// Walk forward to the helm, then ask for it.
+						var d = me.Position - Ship.HelmSeat;
+						bool near = new Vector2(d.X, d.Z).Length() < 1.2f;
+						world.BotMove = near ? Vector2.Zero : new Vector2(0, -1);
+						if (near && !_moveSent)
+						{
+							_moveSent = true;
+							world.RequestHelmToggle();
+						}
+						break;
+					}
+					world.BotThrust = new Vector3(0, 0, -1);
+					if (world.Ship.Position.Length() > 15f)
+						Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; field={world.Field.Checksum:F3}");
 				}
 				break;
 

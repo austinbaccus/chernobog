@@ -22,7 +22,19 @@ If the lobby says no UPnP router was found, either forward UDP 7777 to your PC i
 **Friend**
 Type the host's address (optionally `address:port`) and press **Join game**.
 
-The game currently loads a test map: each player gets a cube and right-clicks to move it. The host moves every cube and syncs positions to everyone; clients only send requests. Esc leaves.
+## In the game
+
+Everyone spawns in first person as a capsule on the deck of a small ship, in the middle of a field of spinning asteroid cubes. One player at a time can fly the ship from the helm at the front; everyone else rides along on the deck.
+
+| | Walking | At the helm |
+| --- | --- | --- |
+| Move | WASD, Shift to run, Space to jump | W/S forward/back, A/D strafe, Space/Ctrl up/down, Shift boost |
+| Mouse | Look | Steer (pitch and yaw) |
+| Other | F near the helm takes it | Q/E roll, F leaves the helm |
+
+Esc opens a menu (Resume, Leave game) and frees the mouse; click to capture it again. Fall off the deck and you're put back on it.
+
+How it's networked: the host runs the real simulation of every body and the ship. Each client sends its controls every physics tick and moves its own body right away (prediction), then corrects to the host's snapshot, which comes back every tick. Bodies live in the ship's space, so the deck carries riders with it. The asteroid field is built on every machine from one seed the host sends.
 
 ## Builds
 
@@ -40,7 +52,10 @@ The macOS build is unsigned: the first time, right-click the app and choose **Op
 | `scripts/Net/PortMapper.cs` | Opens and closes the router port with UPnP, off the main thread |
 | `scripts/Net/AutoTest.cs` | Scripted multiplayer test (see below) |
 | `scripts/UI/` | Main menu and lobby, built in code |
-| `scripts/Sandbox/` | Multiplayer test map |
+| `scripts/Gameplay/World.cs` | The game map: input, host simulation, snapshots, HUD |
+| `scripts/Gameplay/Ship.cs` | The ship's deck, helm and flight |
+| `scripts/Gameplay/PlayerCharacter.cs` | First-person body, prediction and correction |
+| `scripts/Gameplay/AsteroidField.cs` | Seeded field of spinning cubes |
 
 ## Testing multiplayer from the command line
 
@@ -52,4 +67,4 @@ godot --headless --path . -- --autotest=reject --fake-version=0.0.0 &
 godot --headless --path . -- --autotest=join
 ```
 
-Each prints `AUTOTEST <role> PASS` or `FAIL` and exits 0 or 1. The host passes once the client's cube has moved to the client's target. The client passes once it sees that position synced back. `reject` passes when the host turns it away. Add `--screenshot=/abs/path.png --shot-at=5` (without `--headless`) to save a screenshot, and `--stay` to keep a process running after its check.
+Each prints `AUTOTEST <role> PASS` or `FAIL` and exits 0 or 1. The client walks to the helm, takes it and flies the ship; it passes once the ship has moved 15 m. The host passes when a client is flying, the ship has moved 15 m, and the host's own body is still standing on the deck. Both print the asteroid field's checksum, which must match. With `--expect=3` and a second `join`, whichever client doesn't get the helm passes by riding along. `reject` passes when the host turns it away. Add `--screenshot=/abs/path.png --shot-at=5` (without `--headless`) to save a screenshot, and `--stay` to keep a process running after its check.
