@@ -13,7 +13,7 @@ public partial class AsteroidField : Node3D
 {
 	public const int Count = 450;
 	public const float Radius = 900f;
-	/// <summary>No rocks this close to the ship's starting point (the ship is 175 m long).</summary>
+	/// <summary>No rocks this close to the ship's starting point (sized for a ship up to 175 m long).</summary>
 	public const float ClearRadius = 110f;
 	public const float MinSize = 2f;
 	public const float MaxSize = 45f;

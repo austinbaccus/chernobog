@@ -13,8 +13,8 @@ namespace Chernobog.Net;
 /// The joining player walks to the helm, takes it and flies the ship; the
 /// host checks its own body stayed on the moving ship's bridge. With more joiners,
 /// the ones who don't get the helm check they rode along.
-/// With --ladder on both, the joining player instead climbs down the main
-/// ladder and walks out onto Deck 1, and the host checks it saw that.
+/// With --ladder on both, the joining player instead climbs down the corridor
+/// ladder and walks along the crawl deck, and the host checks it saw that.
 /// Add --screenshot=/abs/path.png [--shot-at=seconds] to save the window
 /// (not with --headless); --autotest=menu only takes the screenshot, and
 /// --stay keeps the process running after its check.
@@ -140,7 +140,7 @@ public partial class AutoTest : Node
 					{
 						var climber = net.Players.Keys.Where(id => id != 1).Select(hostWorld.CharacterOf).FirstOrDefault(c => c != null);
 						if (climber != null && OutOnDeck1(climber.Position))
-							Finish(OnDeck(mine), $"saw the client climb down to Deck 1 (at {climber.Position}); host at {mine.Position}");
+							Finish(OnDeck(mine), $"saw the client climb down to the crawl deck (at {climber.Position}); host at {mine.Position}");
 						break;
 					}
 					if (_hostFlies)
@@ -179,12 +179,12 @@ public partial class AutoTest : Node
 					}
 					if (_ladder)
 					{
-						// Walk onto the hatch at the top of the main ladder, use it, then walk out of the shaft on Deck 1.
+						// Walk aft out of the bridge to the top of the corridor ladder, use it, then walk forward along the crawl deck.
 						world.BotControl = true;
 						var top = Ship.Ladders[0][^1];
 						var here = new Vector2(me.Position.X, me.Position.Z);
 						bool below = me.Position.Y < top.Y - 1f;
-						var goal = below ? new Vector2(0f, 6.2f) : new Vector2(top.X, top.Z);
+						var goal = below ? new Vector2(0f, -10f) : new Vector2(top.X, top.Z);
 						world.BotMove = (goal - here).LimitLength(1f);
 						if (!below && here.DistanceTo(goal) < 0.4f && !_moveSent)
 						{
@@ -192,7 +192,7 @@ public partial class AutoTest : Node
 							world.RequestUse();
 						}
 						if (OutOnDeck1(me.Position))
-							Finish(true, $"climbed down the main ladder and walked out onto Deck 1 (at {me.Position}); own corrections={me.Corrections}");
+							Finish(true, $"climbed down the corridor ladder and walked along the crawl deck (at {me.Position}); own corrections={me.Corrections}");
 						break;
 					}
 					Measure(world, me, delta);
@@ -201,7 +201,7 @@ public partial class AutoTest : Node
 						// Someone else flies: ride along, walking about the deck, and stay on it.
 						world.BotControl = true;
 						float t = (float)_elapsed * 0.8f;
-						var goal = new Vector2(0.9f * Mathf.Cos(t), 6.9f + 0.4f * Mathf.Sin(t)); // a loop in the open middle of the bridge
+						var goal = new Vector2(0.9f * Mathf.Cos(t), -16.8f + 0.4f * Mathf.Sin(t)); // a loop in the open middle of the bridge
 						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
 						if (_flightStart < 0)
 							_flightStart = _elapsed;
@@ -261,8 +261,7 @@ public partial class AutoTest : Node
 		world.BotControl = true;
 		if (world.PilotId != me.PeerId)
 		{
-			// Across to the port walkway, forward along it past the captain's
-			// chair, then in to the helm. We face forward, so a move is a direction in ship space.
+			// Forward across the bridge to the helm. We face forward, so a move is a direction in ship space.
 			var here = new Vector2(me.Position.X, me.Position.Z);
 			if (_helmLeg < HelmPath.Length - 1 && here.DistanceTo(HelmPath[_helmLeg]) < 0.3f)
 				_helmLeg++;
@@ -306,14 +305,14 @@ public partial class AutoTest : Node
 
 	private static readonly Vector2[] HelmPath =
 	{
-		new(-1.4f, 6.6f), new(-1.4f, 1.6f), new(0f, 0.5f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
+		new(0f, -20.5f), new(Ship.HelmSeat.X, Ship.HelmSeat.Z),
 	};
 	private int _helmLeg;
 
-	/// <summary>On Deck 1, forward of the main ladder shaft's door.</summary>
-	private static bool OutOnDeck1(Vector3 p) => Mathf.Abs(p.Y - 5f) < 0.2f && p.Z < 6.8f && p.Z > 5.6f && Mathf.Abs(p.X) < 1.5f;
+	/// <summary>On the crawl deck, forward of the ladder.</summary>
+	private static bool OutOnDeck1(Vector3 p) => Mathf.Abs(p.Y - Ship.LowerFloor) < 0.2f && p.Z < -9.3f && p.Z > -10.7f && Mathf.Abs(p.X) < 1.5f;
 
-	/// <summary>Still standing where everyone starts, on the upper bridge.</summary>
+	/// <summary>Still standing where everyone starts, on the bridge.</summary>
 	private static bool OnDeck(PlayerCharacter c) => Ship.OnUpperBridge(c.Position);
 
 	/// <summary>
