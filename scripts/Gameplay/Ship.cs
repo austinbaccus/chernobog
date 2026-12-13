@@ -4,8 +4,9 @@ using Godot;
 namespace Chernobog.Gameplay;
 
 /// <summary>
-/// The ship: a 175 m submarine-shaped hull with three decks and two bridges,
-/// modelled in Blender (assets/blender) and loaded from ship.glb. Players are
+/// The ship: ShipV3, a 49 m gunship with a bridge at the front, a corridor
+/// with six side rooms, an engine room aft and a crawl deck below, modelled in
+/// Blender (assets/blender) and loaded from shipv3.glb. Players are
 /// drawn as children of the ship, in its local space, so they ride along
 /// wherever it flies, and "down" aboard is always the ship's down. (They walk
 /// on a still copy of the interior; see World.DeckSpace.) The host flies it
@@ -15,25 +16,27 @@ namespace Chernobog.Gameplay;
 /// </summary>
 public partial class Ship : AnimatableBody3D
 {
-	public const string ModelPath = "res://assets/models/ship/ship.glb";
+	public const string ModelPath = "res://assets/models/shipv3/shipv3.glb";
 
 	// Places aboard, in ship space (the ship flies toward -Z, +Y is up).
-	// They mirror assets/blender/build_ship.py, where Blender's (x, y, z) is (x, z, -y) here.
-	/// <summary>Floor of the upper bridge, in the tower.</summary>
-	public const float BridgeFloor = 14.05f;
-	/// <summary>Where the pilot's feet go: the port helm chair on the upper bridge.</summary>
-	public static readonly Vector3 HelmSeat = new(-0.95f, BridgeFloor, 0.25f);
+	// Blender's (x, y, z) in typhoon.blend's ShipV3 collection is (x, z, -y) here.
+	/// <summary>Floor of the bridge (and of the whole main deck).</summary>
+	public const float BridgeFloor = 0f;
+	/// <summary>Floor of the crawl deck under the corridor.</summary>
+	public const float LowerFloor = -2.35f;
+	/// <summary>Where the pilot's feet go: behind the helm console at the front windows.</summary>
+	public static readonly Vector3 HelmSeat = new(0f, BridgeFloor, -23.55f);
 	/// <summary>Where the pilot stands after leaving the helm.</summary>
-	public static readonly Vector3 HelmExit = new(0f, BridgeFloor, 1.3f);
+	public static readonly Vector3 HelmExit = new(0f, BridgeFloor, -22.3f);
 	/// <summary>How close (on the floor) a player must be to take the helm.</summary>
 	public const float HelmReach = 2.2f;
 
-	/// <summary>Players start on the upper bridge, in two rows behind the tactical console.</summary>
+	/// <summary>Players start on the bridge, in two rows behind the consoles.</summary>
 	public static Vector3 SpawnPoint(int index) =>
-		new((index % 4 - 1.5f) * 0.9f, BridgeFloor, 6.6f + (index / 4 % 2) * 0.7f);
+		new((index % 4 - 1.5f) * 0.9f, BridgeFloor, -18.5f + (index / 4 % 2) * 0.8f);
 
 	public static bool OnUpperBridge(Vector3 p) =>
-		p.Y > BridgeFloor - 0.3f && p.Y < BridgeFloor + 0.7f && Mathf.Abs(p.X) < 2.5f && p.Z > -2.7f && p.Z < 21.2f;
+		p.Y > BridgeFloor - 0.3f && p.Y < BridgeFloor + 0.7f && Mathf.Abs(p.X) < 6.5f && p.Z > -25.1f && p.Z < -13.9f;
 
 	/// <summary>
 	/// Every ladder, as the places you stand at each level, bottom to top.
@@ -41,18 +44,8 @@ public partial class Ship : AnimatableBody3D
 	/// </summary>
 	public static readonly Vector3[][] Ladders =
 	{
-		// Main shaft: lower bridge, Deck 3, Deck 2, Deck 1, upper bridge.
-		new Vector3[] { new(0, -10.85f, 9.2f), new(0, -2f, 9.2f), new(0, 1.5f, 9.2f), new(0, 5f, 9.2f), new(0, BridgeFloor, 9.2f) },
-		// Lower bridge to the torpedo magazine on Deck 3.
-		new Vector3[] { new(0, -10.85f, 3.65f), new(0, -2f, 3.65f) },
-		// Reactor gallery (Deck 1) to the back of the upper bridge.
-		new Vector3[] { new(0, 5f, 19.7f), new(0, BridgeFloor + 0.3f, 19.7f) },
-		// Reactor room floor (Deck 2) to its gallery.
-		new Vector3[] { new(4.5f, 1.5f, 21.8f), new(4.5f, 5f, 20.3f) },
-		// Torpedo bay: floor, Deck 3 gantry, Deck 1 catwalk.
-		new Vector3[] { new(1.3f, -7.3f, -13.4f), new(0.45f, -2f, -13.4f), new(0.2f, 5f, -13.4f) },
-		// Forward hall (Deck 2) to the forward landing (Deck 1).
-		new Vector3[] { new(0, 1.5f, -61.3f), new(0, 5f, -60.2f) },
+		// Corridor shaft: the crawl deck under the hole, and the corridor floor just forward of it.
+		new Vector3[] { new(0, LowerFloor, -7.05f), new(0, BridgeFloor, -8.1f) },
 	};
 	/// <summary>How close (on the floor) a player must be to a ladder to use it.</summary>
 	public const float LadderReach = 1.1f;
@@ -121,15 +114,21 @@ public partial class Ship : AnimatableBody3D
 		BuildModel();
 		Players = new Node3D { Name = "Players" };
 		AddChild(Players);
-		PilotCamera = new Camera3D { Name = "PilotCamera", Position = new Vector3(0, 46, 150), Near = 0.5f, Far = 4000f, Fov = 70f };
+		PilotCamera = new Camera3D { Name = "PilotCamera", Position = new Vector3(0, 16, 50), Near = 0.5f, Far = 4000f, Fov = 70f };
 		AddChild(PilotCamera);
-		PilotCamera.LookAtFromPosition(PilotCamera.Position, new Vector3(0, 4, -60), Vector3.Up);
+		PilotCamera.LookAtFromPosition(PilotCamera.Position, new Vector3(0, 2, -14), Vector3.Up);
 	}
 
 	private void BuildModel()
 	{
 		var model = GD.Load<PackedScene>(ModelPath).Instantiate<Node3D>();
 		model.Name = "Model";
+		// The ladder volume is a marker for the modeller, not part of the ship.
+		foreach (var marker in model.FindChildren("LadderVolume*", "", true, false))
+		{
+			marker.GetParent().RemoveChild(marker);
+			marker.Free();
+		}
 
 		// The model comes with a collider for every floor, wall, stair and
 		// prop. Players walk on a still copy of those (MakeDeckCopy), so take
@@ -144,8 +143,8 @@ public partial class Ship : AnimatableBody3D
 		AddChild(model);
 		Dress(model);
 
-		// What asteroids hit: the outer shell, as three convex pieces.
-		foreach (var part in new[] { "Ext_Hull", "Ext_Sail", "Ext_LowerBridgeGondola" })
+		// What asteroids hit: the chassis and each thruster, as convex pieces.
+		foreach (var part in new[] { "Chssis", "ThrusterFrontPort", "ThrusterFrontStarboard", "ThrusterRearPort", "ThrusterRearStarboard" })
 		{
 			if (model.FindChild(part, true, false) is not MeshInstance3D shell)
 				continue;
@@ -166,7 +165,12 @@ public partial class Ship : AnimatableBody3D
 			if (child is StaticBody3D body)
 				bodies.Add(body);
 			if (child is CollisionShape3D { Shape: not null } shape && node is StaticBody3D)
+			{
+				// The chassis is a single skin: its walls and floors must stop you from either side.
+				if (shape.Shape is ConcavePolygonShape3D skin)
+					skin.BackfaceCollision = true;
 				_interior.Add((shape.Shape, at));
+			}
 			CollectInterior(child, at, bodies);
 		}
 	}
@@ -182,16 +186,24 @@ public partial class Ship : AnimatableBody3D
 
 	/// <summary>
 	/// The model has no materials or lights of its own yet: give the parts
-	/// plain colours so rooms read, and hang a light in every room.
+	/// plain colours, hang a light on every light spot the model marks
+	/// ("Light_*" inside, "ThrusterLight_*" in each exhaust port), and get
+	/// the door leaves ready to slide.
 	/// </summary>
 	private void Dress(Node3D model)
 	{
-		var shell = new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.33f, 0.37f), Roughness = 0.65f, Metallic = 0.3f };
-		var floor = new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.32f, 0.35f), Roughness = 0.85f };
-		var wall = new StandardMaterial3D { AlbedoColor = new Color(0.66f, 0.68f, 0.7f), Roughness = 0.9f };
-		var frame = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.55f, 0.15f), Roughness = 0.7f };
+		// The chassis is a single skin seen from both sides, so nothing is culled.
+		var hull = new StandardMaterial3D { AlbedoColor = new Color(0.56f, 0.58f, 0.61f), Roughness = 0.85f, Metallic = 0.1f, CullMode = BaseMaterial3D.CullModeEnum.Disabled };
+		var engine = new StandardMaterial3D { AlbedoColor = new Color(0.3f, 0.33f, 0.37f), Roughness = 0.65f, Metallic = 0.3f, CullMode = BaseMaterial3D.CullModeEnum.Disabled };
+		var door = new StandardMaterial3D { AlbedoColor = new Color(0.85f, 0.55f, 0.15f), Roughness = 0.7f };
 		var prop = new StandardMaterial3D { AlbedoColor = new Color(0.42f, 0.47f, 0.55f), Roughness = 0.7f };
-		var rung = new StandardMaterial3D { AlbedoColor = new Color(0.9f, 0.8f, 0.2f), Roughness = 0.6f };
+		var glass = new StandardMaterial3D
+		{
+			AlbedoColor = new Color(0.55f, 0.8f, 0.95f, 0.12f),
+			Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+			Roughness = 0.05f,
+			CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+		};
 
 		foreach (var node in model.FindChildren("*", "MeshInstance3D", true, false))
 		{
@@ -199,54 +211,97 @@ public partial class Ship : AnimatableBody3D
 			if (mesh.Mesh == null)
 				continue;
 			string name = mesh.Name;
-			bool outside = HasAncestor(mesh, "Ship_Exterior", model);
-			if (!outside)
+			bool thruster = name.StartsWith("Thruster");
+			if (!thruster)
 				mesh.Layers |= InteriorRenderLayer;
-			if (mesh.Mesh.SurfaceGetMaterial(0) is BaseMaterial3D { Transparency: not BaseMaterial3D.TransparencyEnum.Disabled })
-				continue; // glass keeps the material it was exported with
-			bool isDoor = HasAncestor(mesh, "Ship_Doors", model);
-			if (isDoor && name.Contains("_Leaf"))
+			if (name.StartsWith("Door_"))
 			{
-				// Doors don't open yet and have no collision: leave the doorways open.
-				mesh.Visible = false;
-				continue;
+				// The exporter keeps each leaf's "open_offset" (in Blender's axes) as an extra.
+				var offset = Vector3.Zero;
+				if (mesh.HasMeta("extras") && mesh.GetMeta("extras").AsGodotDictionary() is { } extras
+					&& extras.TryGetValue("open_offset", out var raw) && raw.AsFloat32Array() is { Length: 3 } o)
+					offset = new Vector3(o[0], o[2], -o[1]);
+				// Without a way to open, leave the doorway clear (leaves have no collision).
+				mesh.Visible = offset != Vector3.Zero;
+				var closed = RelativeTo(mesh, model);
+				_doors.Add(new Door { Leaf = mesh, Closed = mesh.Position, Slide = offset, Middle = closed * mesh.GetAabb().GetCenter() });
 			}
 			mesh.MaterialOverride =
-				outside ? shell
-				: isDoor ? frame
-				: name.StartsWith("Ladder_") ? rung
-				: name.EndsWith("_Floor") || name.StartsWith("Stairs_") ? floor
-				: name.EndsWith("_Walls") || name.EndsWith("_Ceiling") || name.EndsWith("_Frame") ? wall
+				name.StartsWith("Glass") ? glass
+				: thruster ? engine
+				: name.StartsWith("Door_") ? door
+				: name.StartsWith("Chssis") ? hull
 				: prop;
+		}
 
-			if (!name.EndsWith("_Floor"))
-				continue;
-			// A row of lights down the long side of the room, one every 9 m or so.
-			var box = RelativeTo(mesh, model) * mesh.GetAabb();
-			bool alongZ = box.Size.Z >= box.Size.X;
-			float length = alongZ ? box.Size.Z : box.Size.X, width = alongZ ? box.Size.X : box.Size.Z;
-			int count = Mathf.Max(1, Mathf.CeilToInt(length / 9f));
-			// Tall rooms (the torpedo bay, the reactor room) get another row every 5 m up.
-			float height = 3.3f;
-			if (model.FindChild(name[..^"_Floor".Length] + "_Walls", true, false) is MeshInstance3D walls)
-				height = (RelativeTo(walls, model) * walls.GetAabb()).End.Y - box.End.Y;
-			for (float up = 2.5f; up < Mathf.Max(height - 0.5f, 2.6f); up += 5f)
+		foreach (var node in model.FindChildren("Light_*", "Node3D", true, false))
+		{
+			model.AddChild(new OmniLight3D
 			{
-				for (int i = 0; i < count; i++)
+				Name = node.Name + "_Lamp",
+				Position = RelativeTo((Node3D)node, model).Origin,
+				OmniRange = 8f,
+				LightEnergy = 0.9f,
+				LightColor = new Color(1f, 0.96f, 0.88f),
+				LightCullMask = InteriorRenderLayer,
+			});
+		}
+		foreach (var node in model.FindChildren("ThrusterLight_*", "Node3D", true, false))
+		{
+			var glow = new OmniLight3D
+			{
+				Name = node.Name + "_Glow",
+				Position = RelativeTo((Node3D)node, model).Origin,
+				OmniRange = 9f,
+				LightEnergy = ThrusterIdle,
+				LightColor = new Color(0.45f, 0.75f, 1f),
+			};
+			model.AddChild(glow);
+			_thrusterGlows.Add(glow);
+		}
+	}
+
+	// --- Doors and thruster glow: looks only, worked out on every machine from what it already shows ---
+
+	private sealed class Door
+	{
+		public MeshInstance3D Leaf;
+		public Vector3 Closed, Slide, Middle;
+		public float Open; // 0 closed, 1 open
+	}
+
+	private readonly List<Door> _doors = new();
+	private readonly List<OmniLight3D> _thrusterGlows = new();
+
+	/// <summary>A door slides open while anyone is this close to it (on the floor).</summary>
+	public const float DoorReach = 2.6f;
+	public const float DoorSeconds = 0.3f;
+	private const float ThrusterIdle = 0.6f, ThrusterFull = 5f;
+
+	public override void _Process(double delta)
+	{
+		foreach (var door in _doors)
+		{
+			bool near = false;
+			foreach (var child in Players.GetChildren())
+			{
+				if (child is not Node3D player)
+					continue;
+				var d = player.Position - door.Middle;
+				if (new Vector2(d.X, d.Z).Length() < DoorReach && d.Y > -3f && d.Y < 1f)
 				{
-					float along = (i + 0.5f) / count * length;
-					var at = box.Position + (alongZ ? new Vector3(box.Size.X / 2, 0, along) : new Vector3(along, 0, box.Size.Z / 2));
-					model.AddChild(new OmniLight3D
-					{
-						Position = new Vector3(at.X, box.End.Y + up, at.Z),
-						OmniRange = Mathf.Clamp(Mathf.Max(width, length / count) * 0.9f, 5f, 12f),
-						LightEnergy = 0.9f,
-						LightColor = new Color(1f, 0.96f, 0.88f),
-						LightCullMask = InteriorRenderLayer,
-					});
+					near = true;
+					break;
 				}
 			}
+			door.Open = Mathf.MoveToward(door.Open, near ? 1f : 0f, (float)delta / DoorSeconds);
+			door.Leaf.Position = door.Closed + door.Slide * Mathf.SmoothStep(0f, 1f, door.Open);
 		}
+
+		// The exhaust ports glow brighter the faster the ship is going.
+		float push = Mathf.Clamp(Velocity.Length() / (Acceleration / Drag), 0f, 1f);
+		foreach (var glow in _thrusterGlows)
+			glow.LightEnergy = Mathf.Lerp(ThrusterIdle, ThrusterFull, push);
 	}
 
 	private static bool HasAncestor(Node node, string name, Node stopAt)

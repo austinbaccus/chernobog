@@ -265,7 +265,7 @@ void sky() {
 
 		var me = CharacterOf(MyId);
 		bool piloting = _pilotId == MyId;
-		// The bridge has no forward window: the pilot flies from a camera behind the ship.
+		// The pilot flies from a camera behind the ship.
 		if (me?.Camera != null && _ship.PilotCamera.Current != piloting)
 		{
 			if (piloting)
