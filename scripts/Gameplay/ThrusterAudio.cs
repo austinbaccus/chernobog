@@ -24,6 +24,9 @@ public partial class ThrusterAudio : Node
 	private float _thrust;  // 0 idle, 1 full thrust, BoostFactor when boosting
 	private float _turn;
 
+	/// <summary>Decibels added to the engines' sound: negative while this player's view is away from the ship, flying the drone.</summary>
+	public float Gain { get; set; }
+
 	/// <summary>Smoothed thrust, as a fraction of normal full thrust (above 1 when boosting).</summary>
 	public float Thrust => _thrust;
 
@@ -50,7 +53,7 @@ public partial class ThrusterAudio : Node
 		{
 			// Thrust = change of velocity plus what drag took away, over the ship's normal acceleration.
 			var accel = (v - _lastVel) / dt + v * Ship.Drag;
-			target = Mathf.Clamp(accel.Length() / Mathf.Max(_ship.Acceleration, 0.01f), 0f, _ship.BoostFactor);
+			target = Mathf.Clamp(accel.Length() / Mathf.Max(_ship.Acceleration * Mathf.Max(_ship.Power, 0.2f), 0.01f), 0f, _ship.BoostFactor);
 			if (accel.Length() < 0.5f)
 				target = 0f; // rounding noise while coasting
 		}
@@ -59,13 +62,15 @@ public partial class ThrusterAudio : Node
 		// Rise quickly, fall a bit slower, like engines spooling down.
 		float rate = target > _thrust ? 6f : 3f;
 		_thrust = Mathf.Lerp(_thrust, target, 1f - Mathf.Exp(-rate * dt));
-		_turn = Mathf.Lerp(_turn, Mathf.Min(_ship.TurnRate.Length(), 2f), 1f - Mathf.Exp(-4f * dt));
+		// Turning hard counts as about half thrust.
+		float turning = Mathf.Min(_ship.TurnRate.Length() / Mathf.Max(_ship.MaxTurnRate, 0.01f), 1f);
+		_turn = Mathf.Lerp(_turn, turning, 1f - Mathf.Exp(-4f * dt));
 
-		float level = Mathf.Clamp(Mathf.Max(_thrust, _turn * 0.3f), 0f, 1f);
-		_rumble.VolumeDb = Mathf.Lerp(IdleDb, FullDb, Mathf.Sqrt(level));
+		float level = Mathf.Clamp(Mathf.Max(_thrust, _turn * 0.5f), 0f, 1f);
+		_rumble.VolumeDb = Mathf.Lerp(IdleDb, FullDb, Mathf.Sqrt(level)) + Gain;
 		_rumble.PitchScale = 0.75f + 0.35f * level + 0.1f * Mathf.Clamp(_thrust - 1f, 0f, 2f);
 		float boost = Mathf.Clamp(_thrust - 1.05f, 0f, 1f);
-		_hiss.VolumeDb = boost > 0.01f ? Mathf.Lerp(-30f, -8f, boost) : SilentDb;
+		_hiss.VolumeDb = boost > 0.01f ? Mathf.Lerp(-30f, -8f, boost) + Gain : SilentDb;
 		_hiss.PitchScale = 0.9f + 0.2f * boost;
 	}
 }

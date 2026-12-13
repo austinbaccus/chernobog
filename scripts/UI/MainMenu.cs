@@ -16,6 +16,7 @@ public partial class MainMenu : Control
 
 	public override void _Ready()
 	{
+		Options.ApplySaved();
 		var cfg = new ConfigFile();
 		cfg.Load(SettingsPath);
 		var net = Network.Instance;
@@ -40,6 +41,18 @@ public partial class MainMenu : Control
 		net.LastMessage = "";
 
 		box.AddChild(new HSeparator());
+		VBoxContainer options = null;
+		options = Options.BuildMenu(() =>
+		{
+			options.Visible = false;
+			box.Visible = true;
+		}, darkText: true);
+		box.GetParent().AddChild(options);
+		Ui.Button(box, "Options", "Options").Pressed += () =>
+		{
+			box.Visible = false;
+			options.Visible = true;
+		};
 		Ui.Button(box, "Quit").Pressed += () => GetTree().Root.PropagateNotification((int)NotificationWMCloseRequest);
 
 		net.Joined += OnJoined;
