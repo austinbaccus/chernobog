@@ -78,11 +78,23 @@ public partial class Ship : AnimatableBody3D
 		return best < LadderReach;
 	}
 
-	public const float Acceleration = 22f;
-	public const float BoostFactor = 3f;
+	public const float DefaultAcceleration = 22f;
+	public const float DefaultBoostFactor = 3f;
+	public const float DefaultMaxTurnRate = 2.5f;
 	public const float Drag = 0.45f; // top speed is Acceleration / Drag, about 50 m/s
-	public const float MaxTurnRate = 2.5f; // radians per second from the mouse
 	public const float RollRate = 1.2f;
+
+	// Flight tuning. The host sets it (from the F3 debug menu) and sends it to
+	// everyone, so a pilot's prediction flies the same ship as the host's.
+	public float Acceleration = DefaultAcceleration;
+	public float BoostFactor = DefaultBoostFactor;
+	public float MaxTurnRate = DefaultMaxTurnRate; // radians per second from the mouse
+	/// <summary>Top speed without boost, in m/s.</summary>
+	public float TopSpeed
+	{
+		get => Acceleration / Drag;
+		set => Acceleration = value * Drag;
+	}
 
 	public const uint Layer = 1; // physics layer value of the ship's hull
 	/// <summary>
@@ -93,8 +105,6 @@ public partial class Ship : AnimatableBody3D
 
 	/// <summary>Players' visuals are added here.</summary>
 	public Node3D Players { get; private set; }
-	/// <summary>Looks at the ship from behind and above; the pilot flies with it (the bridge has no forward window).</summary>
-	public Camera3D PilotCamera { get; private set; }
 
 	/// <summary>Current velocity (as simulated, or as last reported by the host).</summary>
 	public Vector3 Velocity { get; private set; }
@@ -114,9 +124,7 @@ public partial class Ship : AnimatableBody3D
 		BuildModel();
 		Players = new Node3D { Name = "Players" };
 		AddChild(Players);
-		PilotCamera = new Camera3D { Name = "PilotCamera", Position = new Vector3(0, 16, 50), Near = 0.5f, Far = 4000f, Fov = 70f };
-		AddChild(PilotCamera);
-		PilotCamera.LookAtFromPosition(PilotCamera.Position, new Vector3(0, 2, -14), Vector3.Up);
+		AddChild(new ThrusterAudio { Name = "ThrusterAudio" });
 	}
 
 	private void BuildModel()
@@ -299,7 +307,7 @@ public partial class Ship : AnimatableBody3D
 		}
 
 		// The exhaust ports glow brighter the faster the ship is going.
-		float push = Mathf.Clamp(Velocity.Length() / (Acceleration / Drag), 0f, 1f);
+		float push = Mathf.Clamp(Velocity.Length() / TopSpeed, 0f, 1f);
 		foreach (var glow in _thrusterGlows)
 			glow.LightEnergy = Mathf.Lerp(ThrusterIdle, ThrusterFull, push);
 	}

@@ -13,8 +13,8 @@ namespace Chernobog.Net;
 /// The joining player walks to the helm, takes it and flies the ship; the
 /// host checks its own body stayed on the moving ship's bridge. With more joiners,
 /// the ones who don't get the helm check they rode along.
-/// With --ladder on both, the joining player instead climbs down the main
-/// ladder and walks out onto Deck 1, and the host checks it saw that.
+/// With --ladder on both, the joining player instead climbs down the corridor
+/// ladder and walks along the crawl deck, and the host checks it saw that.
 /// Add --screenshot=/abs/path.png [--shot-at=seconds] to save the window
 /// (not with --headless); --autotest=menu only takes the screenshot, and
 /// --stay keeps the process running after its check.
@@ -38,9 +38,12 @@ public partial class AutoTest : Node
 	private bool _hostFlies;
 	private bool _maneuver;
 	private bool _ladder;
+	private bool _tune, _tuneSent;
+	private bool _late;
+	private float _topSpeedSeen, _engineSeen;
 	private float _minY = 99, _maxY = -99;
 	private double _flightStart = -1;
-	private const double ManeuverSeconds = 12;
+	private double ManeuverSeconds = 12;
 	private Vector3 _lastShipVel;
 	private bool _hasLastVel;
 	private double _accSq, _accMax;
@@ -65,8 +68,17 @@ public partial class AutoTest : Node
 				_hostFlies = true;
 			else if (arg == "--maneuver")
 				_maneuver = true;
+			else if (arg.StartsWith("--maneuver="))
+			{
+				_maneuver = true;
+				ManeuverSeconds = double.Parse(arg.Split('=', 2)[1], System.Globalization.CultureInfo.InvariantCulture);
+			}
 			else if (arg == "--ladder")
 				_ladder = true;
+			else if (arg == "--tune")
+				_tune = true;
+			else if (arg == "--late")
+				_late = true;
 			else if (arg.StartsWith("--screenshot="))
 				_shotPath = arg.Split('=', 2)[1];
 			else if (arg.StartsWith("--shot-at="))
@@ -109,6 +121,11 @@ public partial class AutoTest : Node
 		}
 		var net = Network.Instance;
 		var scene = GetTree().CurrentScene;
+		if (Role != "reject" && net.LastEndReason != "")
+		{
+			Finish(false, $"the session ended: {net.LastEndReason}");
+			return;
+		}
 		switch (Role)
 		{
 			case "host":
@@ -123,7 +140,7 @@ public partial class AutoTest : Node
 					{
 						var climber = net.Players.Keys.Where(id => id != 1).Select(hostWorld.CharacterOf).FirstOrDefault(c => c != null);
 						if (climber != null && OutOnDeck1(climber.Position))
-							Finish(OnDeck(mine), $"saw the client climb down to Deck 1 (at {climber.Position}); host at {mine.Position}");
+							Finish(OnDeck(mine), $"saw the client climb down to the crawl deck (at {climber.Position}); host at {mine.Position}");
 						break;
 					}
 					if (_hostFlies)
@@ -188,6 +205,20 @@ public partial class AutoTest : Node
 						world.BotMove = (goal - new Vector2(me.Position.X, me.Position.Z)).LimitLength(1f);
 						if (_flightStart < 0)
 							_flightStart = _elapsed;
+						if (_late)
+						{
+							// Joined a game in progress: ride along for a while, in a slot of our own, and stay on the deck.
+							if (_elapsed - _flightStart < 8)
+								break;
+							var slots = net.Players.Keys.Select(net.SlotOf).ToList();
+							if (slots.Distinct().Count() != slots.Count)
+								Finish(false, $"two players share a slot: {string.Join(", ", slots)}");
+							else if (!OnDeck(me))
+								Finish(false, $"joined late but fell off the deck (at {me.Position})");
+							else
+								Finish(true, $"joined a game in progress (slot {net.SlotOf(me.PeerId)} of {net.Players.Count}) and rode 8 s on the deck while the ship flew {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+							break;
+						}
 						if (_maneuver ? _elapsed - _flightStart > ManeuverSeconds + 3 : world.Ship.Position.Length() > FlightDistance)
 						{
 							if (OnDeck(me))
@@ -197,8 +228,21 @@ public partial class AutoTest : Node
 						}
 						break;
 					}
+					if (_tune && !_tuneSent)
+					{
+						// As if from the F3 menu: a much faster ship, which the host must fly too.
+						_tuneSent = true;
+						world.SetTuning(150f, 2f, 3f);
+					}
+					_topSpeedSeen = Mathf.Max(_topSpeedSeen, world.Ship.Velocity.Length());
+					_engineSeen = Mathf.Max(_engineSeen, world.Ship.GetNode<ThrusterAudio>("ThrusterAudio").Thrust);
 					if (Fly(world, me))
-						Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+					{
+						if (_tune && _topSpeedSeen < 60f)
+							Finish(false, $"tuned top speed to 150 m/s but the ship only reached {_topSpeedSeen:0} m/s");
+						else
+							Finish(true, $"walked to the helm and flew the ship {world.Ship.Position.Length():0} m; top speed seen {_topSpeedSeen:0} m/s (tuned to {world.Ship.TopSpeed:0}); engine sound level max {_engineSeen:0.00}; {Smoothness(world, me)}; field={world.Field.Checksum:F3}");
+					}
 				}
 				break;
 
@@ -327,6 +371,10 @@ public partial class AutoTest : Node
 		if (_stay)
 			return;
 		// Linger so the other side can finish its own checks before we drop out.
-		GetTree().CreateTimer(Role == "host" ? 2.0 : 0.5).Timeout += () => GetTree().Quit(pass ? 0 : 1);
+		GetTree().CreateTimer(Role == "host" ? 2.0 : 0.5).Timeout += () =>
+		{
+			Network.Instance.Leave(); // hang up the way the game does, saying goodbye
+			GetTree().Quit(pass ? 0 : 1);
+		};
 	}
 }
