@@ -8,12 +8,14 @@ namespace Chernobog.UI;
 /// F3 panel for fast tuning while playing: ship top speed, boost and turn
 /// rate, plus frame rate. Any player can change a value; the host applies it
 /// and sends it to everyone (see World.RequestTuning), so every copy of the
-/// ship flies the same.
+/// ship flies the same. The brightness slider is this player's picture only.
 /// </summary>
 public partial class DebugMenu : PanelContainer
 {
 	/// <summary>Called with (top speed, boost factor, turn rate) when a slider moves.</summary>
 	public Action<float, float, float> Changed;
+	/// <summary>Called with how bright to draw the whole picture (1 is normal) when that slider moves.</summary>
+	public Action<float> Brightness;
 
 	private Ship _ship;
 	private Label _stats;
@@ -41,10 +43,20 @@ public partial class DebugMenu : PanelContainer
 		box.AddChild(new Label { Text = "Debug (F3 to close)" });
 		_stats = new Label();
 		box.AddChild(_stats);
-		_speed = AddSlider(box, "Top speed (m/s)", 10, 400, 5);
+		_speed = AddSlider(box, "Top speed (m/s)", 5, 400, 5);
 		_boost = AddSlider(box, "Boost ×", 1, 10, 0.5);
-		_turn = AddSlider(box, "Turn rate (rad/s)", 0.5, 8, 0.25);
+		_turn = AddSlider(box, "Turn rate (rad/s)", 0.1, 4, 0.05);
+		var brightTitle = new Label { Text = "Brightness ×: 1" };
+		box.AddChild(brightTitle);
+		var bright = new HSlider { Name = "Brightness", MinValue = 0.2, MaxValue = 3, Step = 0.05, Value = 1, CustomMinimumSize = new Vector2(300, 0) };
+		bright.ValueChanged += v =>
+		{
+			brightTitle.Text = $"Brightness ×: {v:0.##}";
+			Brightness?.Invoke((float)v);
+		};
+		box.AddChild(bright);
 		var reset = new Button { Text = "Reset to defaults" };
+		reset.Pressed += () => bright.Value = 1;
 		reset.Pressed += () => Changed?.Invoke(Ship.DefaultAcceleration / Ship.Drag, Ship.DefaultBoostFactor, Ship.DefaultMaxTurnRate);
 		box.AddChild(reset);
 		Refresh();

@@ -28,6 +28,10 @@ public partial class AsteroidField : Node3D
 	}
 
 	private readonly List<Rock> _rocks = new();
+	private readonly List<(Vector3 Pos, float Size)> _places = new();
+
+	/// <summary>Where every rock is and how big (they spin but never move), for the radar.</summary>
+	public IReadOnlyList<(Vector3 Pos, float Size)> Rocks => _places;
 
 	public int Seed { get; private set; }
 	public bool Built { get; private set; }
@@ -71,6 +75,7 @@ public partial class AsteroidField : Node3D
 			body.AddChild(new MeshInstance3D { Mesh = mesh, Scale = Vector3.One * size, MaterialOverride = materials[shade] });
 			AddChild(body);
 			_rocks.Add(new Rock { Node = body, Axis = axis.Normalized(), Speed = speed, Phase = phase });
+			_places.Add((pos, size));
 			Checksum += pos.X * 0.001 + pos.Y * 0.002 + pos.Z * 0.003 + size + speed + phase;
 		}
 		Spin();

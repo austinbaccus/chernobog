@@ -2,8 +2,8 @@
 
 Run inside Blender with typhoon.blend open. Hidden objects (the ladder volume)
 are left out. Everything you can stand on or bump into is exported with a
-"-col" name suffix so Godot builds colliders on import: the chassis, the glass
-and the bridge stations. Door leaves keep plain names (no collision; the game
+"-col" name suffix so Godot builds colliders on import: the chassis, the glass,
+the station consoles and the reactor. Door leaves keep plain names (no collision; the game
 slides them by their "open_offset" custom property), as do the thrusters and
 the light-spot empties ("Light_*", "ThrusterLight_*").
 """
@@ -13,6 +13,9 @@ import bpy
 OUT = os.path.normpath(os.path.join(os.path.dirname(bpy.data.filepath), "..", "models", "shipv3", "shipv3.glb"))
 
 ship = bpy.data.collections["ShipV3"]
+# A mesh being edited only shows its changes to the exporter once they are written back.
+for o in bpy.context.objects_in_mode if bpy.context.mode == 'EDIT_MESH' else []:
+    o.update_from_editmode()
 solid = [o for o in ship.all_objects
          if o.type == 'MESH' and not o.name.startswith(("Door_", "Thruster")) and not o.name.endswith("-col")]
 
